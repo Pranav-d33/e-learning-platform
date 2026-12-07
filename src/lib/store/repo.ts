@@ -2,7 +2,7 @@ import "server-only";
 import type { Attempt, Chunk, PageText, Quiz, SourceDocument } from "@/lib/tutor/types";
 import { DEMO_DOC_ID, DEMO_PAGES, demoDocument } from "@/lib/tutor/demo-textbook";
 import { chunkPages, detectChapters } from "@/lib/tutor/chunk";
-import { cleanText } from "@/lib/tutor/text";
+import { cleanChapterText, cleanText } from "@/lib/tutor/text";
 import { getKV } from "./kv";
 
 /* -------------------------------------------------------------- demo reader */
@@ -98,9 +98,14 @@ export async function savePagesAndChunks(doc: SourceDocument, pages: PageText[],
   return { pages: pageParts, chunks: chunkParts };
 }
 
+/** Library text is cleaned again on the way out, so chapters saved earlier get later fixes too. */
+function tidy<T extends { text: string }>(doc: SourceDocument, items: T[]): T[] {
+  return doc.id.startsWith("lib-") ? items.map((i) => ({ ...i, text: cleanChapterText(i.text) })) : items;
+}
+
 export async function getPages(doc: SourceDocument): Promise<PageText[]> {
   if (doc.isDemo) return demo().pages;
-  return readParts<PageText>(`pages:${doc.id}`, doc.parts.pages);
+  return tidy(doc, await readParts<PageText>(`pages:${doc.id}`, doc.parts.pages));
 }
 
 const chunkCache = new Map<string, { stamp: string; chunks: Chunk[] }>();
@@ -109,7 +114,7 @@ export async function getChunks(doc: SourceDocument): Promise<Chunk[]> {
   if (doc.isDemo) return demo().chunks;
   const hit = chunkCache.get(doc.id);
   if (hit && hit.stamp === doc.updatedAt) return hit.chunks;
-  const chunks = await readParts<Chunk>(`chunks:${doc.id}`, doc.parts.chunks);
+  const chunks = tidy(doc, await readParts<Chunk>(`chunks:${doc.id}`, doc.parts.chunks));
   chunkCache.set(doc.id, { stamp: doc.updatedAt, chunks });
   return chunks;
 }

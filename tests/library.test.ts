@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import * as library from "@/app/api/library/route";
 import { setIdentify } from "@/lib/server/auth";
-import { getChunks, listDocumentsFor } from "@/lib/store/repo";
+import { getChunks, getPages, listDocumentsFor, savePagesAndChunks } from "@/lib/store/repo";
 import catalogue from "@/lib/library/catalogue.json";
 
 const book = (catalogue as unknown as { chapters: [string, number, string, number][] }[]).find((b) => b.chapters.some((c) => c[3] >= 2))!;
@@ -47,6 +47,16 @@ describe("textbook library", () => {
     // It is in this user's sources, and nobody else's.
     expect((await listDocumentsFor("s1")).map((d) => d.id)).toContain(document.id);
     expect((await listDocumentsFor("s2")).map((d) => d.id)).toEqual(["demo-reader"]);
+  });
+
+  it("also repairs chapters that were saved before a cleaning rule existed", async () => {
+    const { document } = await (await library.POST(post({ chapterId }))).json();
+    const [page] = await getPages(document);
+    const [chunk] = await getChunks(document);
+    await savePagesAndChunks(document, [{ ...page, text: "didn\uFFFDt" }], [{ ...chunk, text: "didn\uFFFDt" }]);
+    const later = { ...document, updatedAt: "later", parts: { pages: 1, chunks: 1 } };
+    expect((await getPages(later))[0].text).toBe("didn’t");
+    expect((await getChunks(later))[0].text).toBe("didn’t");
   });
 
   it("rejects unknown chapters", async () => {

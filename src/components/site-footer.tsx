@@ -14,7 +14,7 @@ export function SiteFooter({ variant = "default" }: { variant?: "default" | "kid
           imperfect — adult review is recommended. Tracing feedback is a playful guide, not a handwriting or developmental
           assessment. The demo reader is original sample content, not an official textbook.
         </p>
-        <p className="shrink-0 text-ink-3">No accounts · no recordings · no child data stored on the server</p>
+        <p className="shrink-0 text-ink-3">{variant === "kid" ? "No account needed · no recordings · progress stays on this device" : "Tutor accounts store your email, uploads, quizzes and answers"}</p>
       </div>
     </footer>
   );

@@ -133,6 +133,12 @@ export { STOPWORDS };
 /** Strips PDF-to-markdown debris (picture-text markers, bold stars, <br>) that library chapters carry. Idempotent. */
 export function cleanChapterText(text: string): string {
   return text
+    // The library index lost its non-ASCII punctuation (U+FFFD); guess each from its neighbours.
+    .replace(/(?<=\p{L})\uFFFD(?=(s|t|re|ve|ll|d|m)(?!\p{L}))/gu, "’")
+    .replace(/(?<=\p{L})\uFFFD(?=\p{L})/gu, " ")
+    .replace(/(?<=\d)\uFFFD(?=\d)/g, "–")
+    .replace(/(?<= )\uFFFD(?= )/g, "—")
+    .replace(/\uFFFD+/g, '"')
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/-{2,}\s*(start|end) of picture text\s*-{2,}>?/gi, " ")
     .replace(/<br\s*\/?>/gi, " ")

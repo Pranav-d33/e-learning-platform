@@ -35,6 +35,18 @@ describe("rule-based study material", () => {
     expect(basicCards(MR).length).toBeGreaterThan(0);
   });
 
+  it("repairs characters that were lost when the library was loaded (U+FFFD)", () => {
+    // Shapes taken from real chapters: apostrophes, quotes, dashes and non-breaking spaces all became U+FFFD.
+    const broken =
+      "Why doesn\uFFFDt he go? It\uFFFDs the boy\uFFFDs. The word means \uFFFDknowledge\uFFFD. Say whether \uFFFD and how \uFFFD you did. " +
+      "The\uFFFDThief's\uFFFDStory by A\uFFFDyoung\uFFFDdog. Pages 10\uFFFD12. His ball went \uFFFD\uFFFD";
+    const fixed =
+      'Why doesn’t he go? It’s the boy’s. The word means "knowledge". Say whether — and how — you did. ' +
+      'The Thief\'s Story by A young dog. Pages 10–12. His ball went "';
+    expect(cleanChapterText(broken)).toBe(fixed);
+    expect(cleanChapterText(fixed)).toBe(fixed);
+  });
+
   it("strips PDF markdown debris and is idempotent", () => {
     const dirty = "**Bold** word<br>next <!-- Start of picture text --> kept -- End of picture text --> done";
     const once = cleanChapterText(dirty);
