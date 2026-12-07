@@ -26,14 +26,14 @@ function demo() {
 
 /* ------------------------------------------------------------------ helpers */
 
-const MAX_PART_BYTES = 700_000; // stays under hosted KV request limits
+const MAX_PART_BYTES = 700_000; // stays under Firestore's 1 MiB document limit
 
 export function splitParts<T>(items: T[], maxBytes = MAX_PART_BYTES): T[][] {
   const parts: T[][] = [];
   let current: T[] = [];
   let size = 2;
   for (const item of items) {
-    const n = JSON.stringify(item).length + 1;
+    const n = Buffer.byteLength(JSON.stringify(item)) + 1;
     if (current.length && size + n > maxBytes) {
       parts.push(current);
       current = [];

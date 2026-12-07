@@ -1,5 +1,5 @@
 // Pre-generates (and caches) the AI study material for a few chapters so a live demo opens instantly.
-// Usage: node scripts/warm-library.mjs [baseUrl] [chapterId ...]
+// Usage: SESSION_COOKIE=<value of the __session cookie after signing in> node scripts/warm-library.mjs [baseUrl] [chapterId ...]
 const base = (process.argv[2] ?? "http://localhost:3000").replace(/\/$/, "");
 const ids = process.argv.slice(3).length
   ? process.argv.slice(3)
@@ -13,7 +13,7 @@ const ids = process.argv.slice(3).length
     ];
 
 const post = async (path, body) => {
-  const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json", cookie: `__session=${process.env.SESSION_COOKIE ?? ""}` }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j?.error?.message ?? `HTTP ${r.status}`);
   return j;

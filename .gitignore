@@ -50,3 +50,6 @@ scripts/.cache/
 /test-results/
 /playwright-report/
 /.vitest/
+
+# Firebase emulator logs
+*-debug.log

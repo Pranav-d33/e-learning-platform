@@ -1,12 +1,12 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect -- these effects fetch data and reset local state when their inputs change */
 
 import { ArrowsClockwise, Check, Lightbulb, MagnifyingGlass, PaperPlaneRight, Shuffle, SpeakerHigh, SpeakerSlash } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
-import { api, ApiError } from "@/lib/client/api";
+import { api } from "@/lib/client/api";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
 import { cn } from "@/lib/cn";
 import type { Card, Summary, Term } from "@/lib/tutor/basic-study";
 
@@ -18,22 +18,17 @@ interface Study<T> {
 
 /** Loads one kind of study material for a chapter; reloads when the language changes. */
 function useStudy<T>(docId: string, kind: "summary" | "terms" | "cards", lang: Lang) {
-  const [res, setRes] = useState<Study<T> | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    let live = true;
-    setRes(null);
-    setError(null);
-    api<Study<T>>(`/api/documents/${docId}/study`, { method: "POST", json: { kind, lang } }).then(
-      (r) => live && setRes(r),
-      (e) => live && setError(e instanceof ApiError ? e.message : "Couldn't load this."),
-    );
-    return () => {
-      live = false;
-    };
-  }, [docId, kind, lang, nonce]);
-  return { res, error, retry: () => setNonce((n) => n + 1) };
+  const { state } = useLoad(
+    `${docId}|${kind}|${lang}|${nonce}`,
+    () => api<Study<T>>(`/api/documents/${docId}/study`, { method: "POST", json: { kind, lang } }),
+    "Couldn't load this.",
+  );
+  return {
+    res: state.status === "ready" ? state.data : null,
+    error: state.status === "error" ? state.error : null,
+    retry: () => setNonce((n) => n + 1),
+  };
 }
 
 const Loading = () => (
@@ -207,30 +202,27 @@ export function CardsPanel({
   onKnown: (fronts: string[]) => void;
 }) {
   const { res, error, retry } = useStudy<Card[]>(docId, "cards", lang);
-  const [order, setOrder] = useState<number[]>([]);
-  const [pos, setPos] = useState(0);
-  const [flip, setFlip] = useState(false);
   const cards = res?.data;
   const knownSet = useMemo(() => new Set(known), [known]);
-
-  useEffect(() => {
-    if (cards) {
-      const todo = cards.map((_, i) => i).filter((i) => !knownSet.has(cards[i].front));
-      setOrder(todo.length ? todo : cards.map((_, i) => i));
-      setPos(0);
-      setFlip(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards]);
+  const [deck, setDeck] = useState<{ cards: Card[]; order: number[]; pos: number; flip: boolean } | null>(null);
+  // Deal a new deck as soon as a different set of cards arrives (cards not yet known come first).
+  if (cards && deck?.cards !== cards) {
+    const todo = cards.map((_, i) => i).filter((i) => !knownSet.has(cards[i].front));
+    setDeck({ cards, order: todo.length ? todo : cards.map((_, i) => i), pos: 0, flip: false });
+  }
+  const order = useMemo(() => deck?.order ?? [], [deck]);
+  const pos = deck?.pos ?? 0;
+  const flip = deck?.flip ?? false;
+  const turn = useCallback(() => setDeck((d) => d && { ...d, flip: !d.flip }), []);
 
   const mark = useCallback(
     (got: boolean) => {
       if (!cards) return;
       const c = cards[order[pos]];
+      if (!c) return;
       const next = got ? [...new Set([...known, c.front])] : known.filter((f) => f !== c.front);
       onKnown(next);
-      setFlip(false);
-      setPos((p) => (p + 1) % Math.max(1, order.length));
+      setDeck((d) => d && { ...d, flip: false, pos: (d.pos + 1) % Math.max(1, d.order.length) });
     },
     [cards, order, pos, known, onKnown],
   );
@@ -240,14 +232,14 @@ export function CardsPanel({
       if (/input|textarea|select/i.test((e.target as HTMLElement).tagName)) return;
       if (e.key === " ") {
         e.preventDefault();
-        setFlip((f) => !f);
+        turn();
       }
       if (e.key === "ArrowRight") mark(true);
       if (e.key === "ArrowLeft") mark(false);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [mark]);
+  }, [mark, turn]);
 
   if (error) return <Failed message={error} retry={retry} />;
   if (!cards) return <Loading />;
@@ -266,9 +258,7 @@ export function CardsPanel({
           variant="ghost"
           icon={<Shuffle className="size-4" />}
           onClick={() => {
-            setOrder((o) => shuffled(o));
-            setPos(0);
-            setFlip(false);
+            setDeck((d) => d && { ...d, order: shuffled(d.order), pos: 0, flip: false });
           }}
         >
           Shuffle
@@ -279,7 +269,7 @@ export function CardsPanel({
       </div>
       <button
         type="button"
-        onClick={() => setFlip((f) => !f)}
+        onClick={turn}
         aria-label={flip ? "Showing answer. Click to show question" : "Showing question. Click to show answer"}
         className={cn(
           "grid min-h-64 w-full place-items-center rounded-3xl border p-8 text-center shadow-soft transition-colors",
@@ -320,25 +310,20 @@ interface Answer {
 
 export function AskPanel({ docId, lang, suggestions }: { docId: string; lang: Lang; suggestions: string[] }) {
   const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [turns, setTurns] = useState<{ q: string; a: Study<Answer> }[]>([]);
   const end = useRef<HTMLDivElement>(null);
+  const asking = useAction<"ask">();
+  const busy = !!asking.busy;
 
   async function ask(text: string) {
     const question = text.trim();
-    if (question.length < 2 || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
+    if (question.length < 2) return;
+    await asking.run("ask", async () => {
       const a = await api<Study<Answer>>(`/api/documents/${docId}/ask`, { method: "POST", json: { question, lang } });
       setTurns((t) => [...t, { q: question, a }]);
       setQ("");
       setTimeout(() => end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't get an answer.");
-    }
-    setBusy(false);
+    });
   }
 
   return (
@@ -369,7 +354,7 @@ export function AskPanel({ docId, lang, suggestions }: { docId: string; lang: La
         {busy && <Skeleton className="h-20 max-w-[70%] rounded-2xl" />}
         <div ref={end} />
       </div>
-      {error && <Notice tone="bad">{error}</Notice>}
+      {asking.failure && <Notice tone="bad">{errorText(asking.failure.error, "Couldn't get an answer.")}</Notice>}
       {turns.length === 0 && suggestions.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {suggestions.map((s) => (

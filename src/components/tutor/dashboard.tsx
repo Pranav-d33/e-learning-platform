@@ -16,13 +16,16 @@ import {
   Warning,
 } from "@phosphor-icons/react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
 import { ApiError, api } from "@/lib/client/api";
+import { useUser } from "@/components/auth";
 import { startQuiz } from "@/lib/client/quiz";
 import { cn } from "@/lib/cn";
 import type { Quiz, SourceDocument } from "@/lib/tutor/types";
@@ -50,9 +53,9 @@ interface Status {
   limits: { maxMb: number; maxPages: number };
 }
 
-const STATUS_TONE = { ready: "ok", failed: "bad", uploading: "accent", extracting: "accent", indexing: "accent" } as const;
+const STATUS_TONE = { ready: "ok", failed: "bad", extracting: "accent" } as const;
 
-function DocRow({ doc, highlight, onDelete }: { doc: SourceDocument; highlight: boolean; onDelete: () => void }) {
+function DocRow({ doc, highlight, onDelete }: { doc: SourceDocument; highlight: boolean; onDelete?: () => void }) {
   const failed = doc.status === "failed";
   return (
     <li
@@ -109,7 +112,7 @@ function DocRow({ doc, highlight, onDelete }: { doc: SourceDocument; highlight: 
             </LinkButton>
           </>
         )}
-        {!doc.isDemo && (
+        {onDelete && (
           <Button variant="ghost" size="sm" onClick={onDelete} aria-label={`Delete ${doc.title}`} title="Delete">
             <Trash className="size-4" />
           </Button>
@@ -165,62 +168,42 @@ function QuizRow({ q, onStart, starting }: { q: QuizSummary; onStart: () => void
 
 export function TutorDashboard() {
   const router = useRouter();
-  const [docs, setDocs] = useState<SourceDocument[] | null>(null);
-  const [quizzes, setQuizzes] = useState<QuizSummary[] | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [highlight, setHighlight] = useState<string | null>(null);
-  const [toDelete, setToDelete] = useState<SourceDocument | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [starting, setStarting] = useState<string | null>(null);
-  const [startError, setStartError] = useState<string | null>(null);
-
-  const load = useCallback(
+  const user = useUser();
+  const { state, reload: load } = useLoad(
+    "workspace",
     () =>
       Promise.all([
         api<{ documents: SourceDocument[] }>("/api/documents"),
         api<{ quizzes: QuizSummary[] }>("/api/quizzes"),
         api<Status>("/api/status"),
-      ]).then(
-        ([d, q, s]) => {
-          setDocs(d.documents);
-          setQuizzes(q.quizzes);
-          setStatus(s);
-          setError(null);
-        },
-        (err) => setError(err instanceof ApiError ? err.message : "Couldn't load your workspace."),
-      ),
-    [],
+      ]),
+    "Couldn't load your workspace.",
   );
+  const [d, q, status] = state.status === "ready" ? state.data : [null, null, null];
+  const docs = d?.documents;
+  const quizzes = q?.quizzes;
+  const error = state.status === "loading" ? undefined : state.error;
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<SourceDocument | null>(null);
+  const deleting = useAction<"delete">();
+  const starting = useAction<string>();
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function confirmDelete() {
-    if (!toDelete) return;
-    setDeleting(true);
-    try {
+  const confirmDelete = () =>
+    toDelete &&
+    deleting.run("delete", async () => {
       await api(`/api/documents/${toDelete.id}`, { method: "DELETE" });
       setToDelete(null);
       await load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Delete failed.");
-    } finally {
-      setDeleting(false);
-    }
-  }
+    });
 
-  async function start(id: string) {
-    setStarting(id);
-    setStartError(null);
-    try {
+  const start = (id: string) =>
+    starting.run(id, async () => {
       router.push(`/tutor/quiz/${await startQuiz(id)}`);
-    } catch (err) {
-      setStartError(err instanceof ApiError ? `${err.message} ${((err.details.problems as string[]) ?? []).join(" ")}` : "Couldn't start the quiz.");
-      setStarting(null);
-    }
-  }
+      return STAY;
+    });
+
+  const startProblems = starting.failure?.error instanceof ApiError ? ((starting.failure.error.details.problems as string[]) ?? []) : [];
+  const startError = starting.failure && [errorText(starting.failure.error, "Couldn't start the quiz."), ...startProblems].join(" ");
 
   return (
     <div className="space-y-12">
@@ -262,13 +245,13 @@ export function TutorDashboard() {
           ) : (
             <ul className="space-y-3">
               {docs.map((d) => (
-                <DocRow key={d.id} doc={d} highlight={d.id === highlight} onDelete={() => setToDelete(d)} />
+                <DocRow key={d.id} doc={d} highlight={d.id === highlight} onDelete={user.role === "teacher" && d.ownerId === user.uid ? () => setToDelete(d) : undefined} />
               ))}
             </ul>
           )}
         </section>
         <div className="space-y-6 lg:col-span-5">
-          {status ? (
+          {user.role !== "teacher" ? null : status ? (
             <UploadPanel
               maxMb={status.limits.maxMb}
               maxPages={status.limits.maxPages}
@@ -307,7 +290,7 @@ export function TutorDashboard() {
         ) : (
           <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
             {quizzes.map((q) => (
-              <QuizRow key={q.id} q={q} starting={starting === q.id} onStart={() => start(q.id)} />
+              <QuizRow key={q.id} q={q} starting={starting.busy === q.id} onStart={() => start(q.id)} />
             ))}
           </ul>
         )}
@@ -315,19 +298,23 @@ export function TutorDashboard() {
 
       <Dialog
         open={!!toDelete}
-        onClose={() => setToDelete(null)}
+        onClose={() => {
+          setToDelete(null);
+          deleting.reset();
+        }}
         title="Delete this document?"
         footer={
           <>
             <Button variant="secondary" onClick={() => setToDelete(null)}>
               Keep it
             </Button>
-            <Button variant="danger" loading={deleting} onClick={confirmDelete} icon={<Trash className="size-4" />}>
+            <Button variant="danger" loading={deleting.busy === "delete"} onClick={confirmDelete} icon={<Trash className="size-4" />}>
               Delete document
             </Button>
           </>
         }
       >
+        {deleting.failure && <Notice tone="bad" className="mb-3">{errorText(deleting.failure.error, "Delete failed.")}</Notice>}
         “{toDelete?.title}” and its extracted pages and chunks will be removed. Quizzes already built from it keep their
         questions, but you won&apos;t be able to build new ones.
       </Dialog>

@@ -12,6 +12,7 @@ import { dedupeQuestions, validateQuestion } from "@/lib/tutor/validate";
 import { getChunks, getQuiz, saveQuiz } from "@/lib/store/repo";
 import { getOrImportDocument } from "./library";
 import { HttpError, type Emit } from "./http";
+import { withQuizLock } from "./lock";
 
 function scopeLabel(doc: SourceDocument, config: QuizConfig): string {
   const { chapter, pageFrom, pageTo } = config.scope;
@@ -87,7 +88,7 @@ async function checkQuestions(raw: Question[], supplied: Chunk[], llm: LlmConfig
 }
 
 /** POST /api/quizzes/generate */
-export async function generateQuiz(config: QuizConfig, emit: Emit, opts: { forceDemo?: boolean } = {}): Promise<Quiz> {
+export async function generateQuiz(config: QuizConfig, emit: Emit, opts: { forceDemo?: boolean; ownerId?: string } = {}): Promise<Quiz> {
   const base = getAiConfig();
   // forceDemo: the teacher chose the deterministic generator after a live-model failure.
   const ai = opts.forceDemo ? { ...base, mode: "demo" as const, llm: null } : base;
@@ -160,6 +161,7 @@ export async function generateQuiz(config: QuizConfig, emit: Emit, opts: { force
   const now = new Date().toISOString();
   const quiz: Quiz = {
     id: quizId,
+    ownerId: opts.ownerId,
     title: `${doc.title.split(/\s+[—–]\s+/)[0]} · ${scopeLabel(doc, config)}`,
     documentIds: [doc.id],
     grade: config.grade,
@@ -193,7 +195,11 @@ export function configFromQuiz(quiz: Quiz): QuizConfig {
 }
 
 /** POST /api/quizzes/:id/questions/:qid/regenerate — replaces one question in place. */
-export async function regenerateQuestion(quizId: string, questionId: string): Promise<Quiz> {
+export function regenerateQuestion(quizId: string, questionId: string): Promise<Quiz> {
+  return withQuizLock(quizId, () => replaceQuestion(quizId, questionId));
+}
+
+async function replaceQuestion(quizId: string, questionId: string): Promise<Quiz> {
   const quiz = await getQuiz(quizId);
   if (!quiz) throw new HttpError(404, "Quiz not found.");
   const index = quiz.questions.findIndex((q) => q.id === questionId);
@@ -246,5 +252,5 @@ export async function regenerateQuestion(quizId: string, questionId: string): Pr
         : "There are no more grounded demo questions of this type for this scope. Edit the question, or delete it.",
     );
   quiz.questions[index] = fresh;
-  return saveQuiz(quiz);
+  return saveQuiz({ ...quiz, status: "draft" });
 }

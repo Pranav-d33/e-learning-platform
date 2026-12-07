@@ -13,13 +13,15 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
-import { ApiError, api } from "@/lib/client/api";
+import { api } from "@/lib/client/api";
 import { startQuiz } from "@/lib/client/quiz";
 import { cn } from "@/lib/cn";
 import type { Question, Quiz } from "@/lib/tutor/types";
@@ -85,39 +87,28 @@ function AnswerKeyBlock({ q, onOpenSource }: { q: Question; onOpenSource: (t: Dr
 
 export function PracticePaper({ id }: { id: string }) {
   const router = useRouter();
-  const [data, setData] = useState<QuizResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { state } = useLoad(id, () => api<QuizResponse>(`/api/quizzes/${id}`), "Couldn't load this practice paper.");
   const [mode, setMode] = useState<PaperMode>("student");
   const [showLines, setShowLines] = useState(true);
   const [schoolName, setSchoolName] = useState("Sunny Steps Academy");
   const [durationMins, setDurationMins] = useState("45");
-  const [starting, setStarting] = useState(false);
+  const starting = useAction<"start">();
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
 
-  useEffect(() => {
-    api<QuizResponse>(`/api/quizzes/${id}`).then(
-      (res) => setData(res),
-      (err) => setError(err instanceof ApiError ? err.message : "Couldn't load this practice paper."),
-    );
-  }, [id]);
-
-  async function runInteractive() {
-    setStarting(true);
-    try {
+  const runInteractive = () =>
+    starting.run("start", async () => {
       router.push(`/tutor/quiz/${await startQuiz(id)}`);
-    } catch {
-      setStarting(false);
-    }
-  }
+      return STAY;
+    });
 
-  if (error)
+  if (state.status === "error")
     return (
       <Notice tone="bad" title="Practice paper unavailable" action={<LinkButton href="/tutor" size="sm" variant="secondary">Workspace</LinkButton>}>
-        {error}
+        {state.error}
       </Notice>
     );
 
-  if (!data)
+  if (state.status === "loading")
     return (
       <div className="space-y-4">
         <Skeleton className="h-14" />
@@ -125,7 +116,7 @@ export function PracticePaper({ id }: { id: string }) {
       </div>
     );
 
-  const { quiz, source } = data;
+  const { quiz, source } = state.data;
   const totalMarks = quiz.questions.reduce((acc, q) => acc + q.rubric.maxScore, 0);
 
   const sectionA = quiz.questions.filter((q) => q.type === "mcq" || q.type === "fill_blank");
@@ -157,6 +148,7 @@ export function PracticePaper({ id }: { id: string }) {
 
   return (
     <div className="space-y-6">
+      {starting.failure && <p role="alert" className="text-sm text-bad print:hidden">{errorText(starting.failure.error, "Couldn't start the quiz.")}</p>}
       {/* Top Interactive Controls (hidden in print) */}
       <div className="space-y-4 print:hidden">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -177,7 +169,7 @@ export function PracticePaper({ id }: { id: string }) {
               variant="secondary"
               size="sm"
               onClick={runInteractive}
-              loading={starting}
+              loading={starting.busy === "start"}
               icon={<Play weight="fill" className="size-4" />}
             >
               Take online instead

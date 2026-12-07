@@ -5,6 +5,7 @@ import type { QuestionPatchSchema } from "@/lib/tutor/schemas";
 import { normalizeAnswer } from "@/lib/tutor/text";
 import { getQuiz, saveQuiz } from "@/lib/store/repo";
 import { HttpError } from "./http";
+import { withQuizLock } from "./lock";
 
 type Patch = z.infer<typeof QuestionPatchSchema>;
 
@@ -12,7 +13,11 @@ type Patch = z.infer<typeof QuestionPatchSchema>;
  * PATCH /api/quizzes/:id/questions/:qid — applies a teacher edit, marks it
  * teacher-edited (never "verified"), and re-checks structure so it can still be scored.
  */
-export async function updateQuestion(quizId: string, questionId: string, patch: Patch): Promise<Quiz> {
+export function updateQuestion(quizId: string, questionId: string, patch: Patch): Promise<Quiz> {
+  return withQuizLock(quizId, () => applyEdit(quizId, questionId, patch));
+}
+
+async function applyEdit(quizId: string, questionId: string, patch: Patch): Promise<Quiz> {
   const quiz = await getQuiz(quizId);
   if (!quiz) throw new HttpError(404, "Quiz not found.");
   const index = quiz.questions.findIndex((q) => q.id === questionId);
@@ -63,7 +68,11 @@ export async function updateQuestion(quizId: string, questionId: string, patch: 
   return saveQuiz({ ...quiz, status: "draft" });
 }
 
-export async function deleteQuestion(quizId: string, questionId: string): Promise<Quiz> {
+export function deleteQuestion(quizId: string, questionId: string): Promise<Quiz> {
+  return withQuizLock(quizId, () => removeQuestion(quizId, questionId));
+}
+
+async function removeQuestion(quizId: string, questionId: string): Promise<Quiz> {
   const quiz = await getQuiz(quizId);
   if (!quiz) throw new HttpError(404, "Quiz not found.");
   const next = quiz.questions.filter((q) => q.id !== questionId);

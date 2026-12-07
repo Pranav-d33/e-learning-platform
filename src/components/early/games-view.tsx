@@ -14,7 +14,8 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { gameReducer, newGame } from "@/lib/early/game-state";
 import { getLessons, isLanguage } from "@/lib/early/lessons";
 import { pictureUrl } from "@/lib/early/pictures";
 import { chime, speaker } from "@/lib/early/speaker";
@@ -48,14 +49,15 @@ export function GamesView() {
   const [lang, setLang] = useState<Language>(initialLang && isLanguage(initialLang) ? initialLang : "en");
   const [mode, setMode] = useState<GameMode>("listen");
   const [round, setRound] = useState(1);
-  const [starsEarned, setStarsEarned] = useState(0);
-  const [pickedSlug, setPickedSlug] = useState<string | null>(null);
-  const [solved, setSolved] = useState(false);
+  const [game, send] = useReducer(gameReducer, newGame);
+  const { stars: starsEarned, picked: pickedSlug, solved, left: selectedLeft, right: selectedRight, matched: matchedSlugs, mismatch } = game;
 
-  // Twin match state
-  const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
-  const [selectedRight, setSelectedRight] = useState<string | null>(null);
-  const [matchedSlugs, setMatchedSlugs] = useState<string[]>([]);
+  // The cleanup cancels the timer if the board changes first, so it can't clear a newer selection.
+  useEffect(() => {
+    if (!mismatch) return;
+    const timer = setTimeout(() => send({ type: "clearMismatch" }), 450);
+    return () => clearTimeout(timer);
+  }, [mismatch]);
 
   const lessons = useMemo(() => getLessons(lang), [lang]);
 
@@ -98,39 +100,24 @@ export function GamesView() {
   }, [mode, roundChoices.target, playPrompt]);
 
   function nextRound() {
-    setPickedSlug(null);
-    setSolved(false);
-    setSelectedLeft(null);
-    setSelectedRight(null);
-    setMatchedSlugs([]);
+    send({ type: "reset" });
     setRound((r) => r + 1);
   }
 
   function switchMode(next: GameMode) {
     setMode(next);
-    setPickedSlug(null);
-    setSolved(false);
-    setSelectedLeft(null);
-    setSelectedRight(null);
-    setMatchedSlugs([]);
+    send({ type: "reset" });
   }
 
   function switchLang(next: Language) {
     setLang(next);
-    setPickedSlug(null);
-    setSolved(false);
-    setSelectedLeft(null);
-    setSelectedRight(null);
-    setMatchedSlugs([]);
-    setRound((r) => r + 1);
+    nextRound();
   }
 
   function handleOptionPick(item: EarlyLesson) {
     if (solved) return;
-    setPickedSlug(item.slug);
+    send({ type: "pick", slug: item.slug, target: roundChoices.target.slug });
     if (item.slug === roundChoices.target.slug) {
-      setSolved(true);
-      setStarsEarned((s) => s + 1);
       chime();
       speaker.play([{ clip: item.audio.chant, text: item.chantText, lang }], { key: "game-win" });
     } else {
@@ -138,26 +125,13 @@ export function GamesView() {
     }
   }
 
-  function tryMatchTwins(leftSlug: string | null, rightSlug: string | null) {
-    if (!leftSlug || !rightSlug) return;
-    if (leftSlug === rightSlug) {
-      const next = [...matchedSlugs, leftSlug];
-      setMatchedSlugs(next);
-      setSelectedLeft(null);
-      setSelectedRight(null);
-      chime();
-      const found = lessons.find((l) => l.slug === leftSlug);
-      if (found) speaker.play([{ clip: found.audio.chant, text: found.chantText, lang }], { key: "twin-ok" });
-      if (next.length === twinBoard.left.length) {
-        setSolved(true);
-        setStarsEarned((s) => s + 2);
-      }
-    } else {
-      setTimeout(() => {
-        setSelectedLeft(null);
-        setSelectedRight(null);
-      }, 450);
-    }
+  function tapTwin(side: "left" | "right", slug: string) {
+    if (mismatch) return;
+    send({ type: "tap", side, slug, pairs: twinBoard.left.length });
+    if (slug !== (side === "left" ? selectedRight : selectedLeft)) return;
+    chime();
+    const found = lessons.find((l) => l.slug === slug);
+    if (found) speaker.play([{ clip: found.audio.chant, text: found.chantText, lang }], { key: "twin-ok" });
   }
 
   const target = roundChoices.target;
@@ -387,9 +361,7 @@ export function GamesView() {
                     type="button"
                     disabled={done}
                     onClick={() => {
-                      setSelectedLeft(item.slug);
-                      speaker.play([{ clip: item.audio.name, text: item.letterNameText, lang }], { key: "twin-l" });
-                      tryMatchTwins(item.slug, selectedRight);
+                      tapTwin("left", item.slug);
                     }}
                     className={cn(
                       "press grid aspect-square place-items-center rounded-[1.5rem] font-kid text-5xl font-bold ring-3 transition-all",
@@ -417,8 +389,7 @@ export function GamesView() {
                     type="button"
                     disabled={done}
                     onClick={() => {
-                      setSelectedRight(item.slug);
-                      tryMatchTwins(selectedLeft, item.slug);
+                      tapTwin("right", item.slug);
                     }}
                     className={cn(
                       "press flex aspect-square flex-col items-center justify-center gap-1 rounded-[1.5rem] p-2 font-kid text-5xl font-bold ring-3 transition-all",

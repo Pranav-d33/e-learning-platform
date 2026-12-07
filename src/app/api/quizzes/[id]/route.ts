@@ -1,13 +1,16 @@
+import { ownQuiz } from "@/lib/server/access";
+import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
-import { HttpError, handle } from "@/lib/server/http";
-import { deleteQuiz, getDocument, getQuiz } from "@/lib/store/repo";
+import { handle } from "@/lib/server/http";
+import { withQuizLock } from "@/lib/server/lock";
+import { deleteQuiz, getDocument } from "@/lib/store/repo";
 import { quizStartProblems } from "@/lib/tutor/validate";
 
 /** GET /api/quizzes/:id — teacher view, including answer keys and evidence. */
-export const GET = handle(async (_req: NextRequest, ctx: RouteContext<"/api/quizzes/[id]">) => {
+export const GET = handle(async (req: NextRequest, ctx: RouteContext<"/api/quizzes/[id]">) => {
+  const user = await requireUser(req);
   const { id } = await ctx.params;
-  const quiz = await getQuiz(id);
-  if (!quiz) throw new HttpError(404, "Quiz not found. It may have been deleted, or temporary storage was cleared.");
+  const quiz = await ownQuiz(user, id);
   const doc = await getDocument(quiz.documentIds[0]);
   return Response.json({
     quiz,
@@ -16,9 +19,12 @@ export const GET = handle(async (_req: NextRequest, ctx: RouteContext<"/api/quiz
   });
 });
 
-export const DELETE = handle(async (_req: NextRequest, ctx: RouteContext<"/api/quizzes/[id]">) => {
+export const DELETE = handle(async (req: NextRequest, ctx: RouteContext<"/api/quizzes/[id]">) => {
+  const user = await requireUser(req);
   const { id } = await ctx.params;
-  if (!(await getQuiz(id))) throw new HttpError(404, "Quiz not found.");
-  await deleteQuiz(id);
+  await withQuizLock(id, async () => {
+    await ownQuiz(user, id);
+    await deleteQuiz(id);
+  });
   return Response.json({ deleted: id });
 });

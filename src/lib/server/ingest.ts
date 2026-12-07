@@ -17,6 +17,7 @@ export interface UploadInput {
   title: string;
   grade: number;
   subject: string;
+  ownerId: string;
 }
 
 /** Rejects unsupported or oversized files before any processing (PRD §13). */
@@ -41,6 +42,7 @@ export async function ingestPdf(input: UploadInput, emit: Emit): Promise<SourceD
   const now = new Date().toISOString();
   const doc: SourceDocument = {
     id: randomUUID(),
+    ownerId: input.ownerId,
     title: input.title.trim() || input.filename.replace(/\.pdf$/i, ""),
     originalFilename: input.filename,
     mimeType: "application/pdf",

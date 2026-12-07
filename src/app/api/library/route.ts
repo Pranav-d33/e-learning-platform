@@ -1,3 +1,4 @@
+import { requireUser } from "@/lib/server/auth";
 import { z } from "zod";
 import { HttpError, handle, rateLimit } from "@/lib/server/http";
 import { importChapter, listBooks } from "@/lib/server/library";
@@ -14,6 +15,7 @@ const Body = z.object({ chapterId: z.string().min(3).max(80) });
 /** POST /api/library — { chapterId } → adds that textbook chapter as a ready source document. */
 export const POST = handle(async (req: Request) => {
   rateLimit(req, "library-import", 30);
+  await requireUser(req);
   const body = Body.safeParse(await req.json().catch(() => null));
   if (!body.success) throw new HttpError(400, "Send { chapterId }.");
   return Response.json({ document: await importChapter(body.data.chapterId) });

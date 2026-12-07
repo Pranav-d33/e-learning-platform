@@ -4,6 +4,7 @@ import * as ask from "@/app/api/documents/[id]/ask/route";
 import * as study from "@/app/api/documents/[id]/study/route";
 import * as library from "@/app/api/library/route";
 import catalogue from "@/lib/library/catalogue.json";
+import { setIdentify } from "@/lib/server/auth";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import { basicCards, basicSummary, basicTerms } from "@/lib/tutor/basic-study";
 import { cleanChapterText } from "@/lib/tutor/text";
@@ -52,6 +53,7 @@ const ctx = { params: Promise.resolve({ id: docId }) } as never;
 describe("chapter study API (no model key → basic mode)", () => {
   beforeEach(() => {
     setKV(new MemoryKV());
+    setIdentify(async () => ({ uid: "s1", email: "kid@home.test", emailVerified: true }));
     vi.stubEnv("PINECONE_API_KEY", "k");
     vi.stubEnv("PINECONE_INDEX_HOST", "https://idx.test");
     vi.stubGlobal("fetch", async (url: string) => {

@@ -1,3 +1,5 @@
+import { assertCanSeeDocument } from "@/lib/server/access";
+import { requireUser } from "@/lib/server/auth";
 import { z } from "zod";
 import { HttpError, handle, ndjson, rateLimit, readJson, zodMessage } from "@/lib/server/http";
 import { generateQuiz } from "@/lib/server/generate";
@@ -13,11 +15,13 @@ export const maxDuration = 120;
  */
 export const POST = handle(async (req: Request) => {
   rateLimit(req, "generate", 12);
+  const user = await requireUser(req);
   const parsed = Body.safeParse(await readJson(req));
   if (!parsed.success) throw new HttpError(400, zodMessage(parsed.error));
   return ndjson(async (emit) => {
     const { forceDemo, ...config } = parsed.data;
-    const quiz = await generateQuiz(config, emit, { forceDemo });
+    await assertCanSeeDocument(user, config.documentId);
+    const quiz = await generateQuiz(config, emit, { forceDemo, ownerId: user.uid });
     return { quizId: quiz.id, questionCount: quiz.questions.length, warnings: quiz.warnings };
   });
 });

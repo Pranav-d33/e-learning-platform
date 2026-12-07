@@ -2,6 +2,7 @@
 
 import { Plus, Trash } from "@phosphor-icons/react";
 import { useState } from "react";
+import { errorText, useAction } from "@/lib/client/hooks";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -34,41 +35,34 @@ export function QuestionEditor({
   const [expected, setExpected] = useState(question.expectedAnswer);
   const [criteria, setCriteria] = useState(question.rubric.criteria.map((c) => ({ criterion: c.criterion, points: c.points })));
   const [note, setNote] = useState(question.teacherNote ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const saving = useAction<"save">();
+  const invalid = (message: string) => saving.fail("save", new Error(message));
 
   const letters = ["A", "B", "C", "D"];
 
   async function save() {
-    setError(null);
     const patch: QuestionPatch = { questionText: text.trim(), teacherNote: note.trim() || null };
     if (question.type === "mcq") {
       const opts = options.map((o, i) => ({ id: letters[i], text: o.text.trim() }));
-      if (opts.some((o) => !o.text)) return setError("Fill in every option, or remove the empty one.");
+      if (opts.some((o) => !o.text)) return invalid("Fill in every option, or remove the empty one.");
       const idx = options.findIndex((o) => o.id === correct);
-      if (idx < 0) return setError("Choose which option is correct.");
+      if (idx < 0) return invalid("Choose which option is correct.");
       patch.options = opts;
       patch.correctOptionId = letters[idx];
     } else if (question.type === "fill_blank") {
       const list = accepted.split(",").map((a) => a.trim()).filter(Boolean);
-      if (!list.length) return setError("Add at least one accepted answer.");
-      if (!/_{2,}/.test(text)) return setError("Keep a blank in the question, written as ___.");
+      if (!list.length) return invalid("Add at least one accepted answer.");
+      if (!/_{2,}/.test(text)) return invalid("Keep a blank in the question, written as ___.");
       patch.acceptedAnswers = list;
     } else {
-      if (!expected.trim()) return setError("Write the expected answer.");
+      if (!expected.trim()) return invalid("Write the expected answer.");
       const list = criteria.filter((c) => c.criterion.trim());
-      if (!list.length) return setError("Keep at least one rubric criterion.");
+      if (!list.length) return invalid("Keep at least one rubric criterion.");
       patch.expectedAnswer = expected.trim();
       patch.rubric = { criteria: list.map((c) => ({ criterion: c.criterion.trim(), points: c.points })) };
     }
-    if (patch.questionText!.length < 3) return setError("The question is too short.");
-    setSaving(true);
-    try {
-      await onSave(patch);
-    } catch (err) {
-      setError((err as Error).message);
-      setSaving(false);
-    }
+    if (patch.questionText!.length < 3) return invalid("The question is too short.");
+    await saving.run("save", () => onSave(patch));
   }
 
   return (
@@ -153,12 +147,12 @@ export function QuestionEditor({
         <Input id={`e-note-${question.id}`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={400} />
       </Field>
 
-      {error && <Notice tone="bad">{error}</Notice>}
+      {saving.failure && <Notice tone="bad">{errorText(saving.failure.error, "Couldn't save the edit.")}</Notice>}
       <div className="flex flex-wrap gap-2">
-        <Button onClick={save} loading={saving}>
+        <Button onClick={save} loading={saving.busy === "save"}>
           Save changes
         </Button>
-        <Button variant="secondary" onClick={onCancel} disabled={saving}>
+        <Button variant="secondary" onClick={onCancel} disabled={!!saving.busy}>
           Cancel
         </Button>
         <p className="self-center text-xs text-ink-2">Saved edits are marked “Teacher edited”, not “Verified”.</p>

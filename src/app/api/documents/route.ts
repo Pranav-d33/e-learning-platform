@@ -1,3 +1,5 @@
+import { canSeeDocument } from "@/lib/server/access";
+import { requireTeacher, requireUser } from "@/lib/server/auth";
 import { z } from "zod";
 import { HttpError, handle, jsonError, ndjson, rateLimit, uploadLimits } from "@/lib/server/http";
 import { ingestPdf, validateUpload } from "@/lib/server/ingest";
@@ -6,8 +8,9 @@ import { listDocuments } from "@/lib/store/repo";
 export const maxDuration = 60;
 
 /** GET /api/documents — metadata and status only, never raw text. */
-export const GET = handle(async () => {
-  const documents = await listDocuments();
+export const GET = handle(async (req: Request) => {
+  const user = await requireUser(req);
+  const documents = (await listDocuments()).filter((d) => canSeeDocument(user, d));
   return Response.json({ documents });
 });
 
@@ -20,6 +23,7 @@ const Meta = z.object({
 /** POST /api/documents — multipart upload; streams NDJSON progress (extracting → indexing → done). */
 export const POST = handle(async (req: Request) => {
   rateLimit(req, "upload", 10);
+  const user = await requireTeacher(req);
   const { maxMb } = uploadLimits();
   const declared = Number(req.headers.get("content-length") ?? 0);
   if (declared > maxMb * 1024 * 1024 + 64 * 1024)
@@ -44,7 +48,7 @@ export const POST = handle(async (req: Request) => {
 
   return ndjson(async (emit) => {
     emit({ stage: "uploaded", bytes: bytes.byteLength });
-    const document = await ingestPdf({ bytes, filename: file.name, mimeType: file.type, ...meta.data }, emit);
+    const document = await ingestPdf({ bytes, filename: file.name, mimeType: file.type, ownerId: user.uid, ...meta.data }, emit);
     return { document };
   });
 });

@@ -15,12 +15,13 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { useLoad } from "@/lib/client/hooks";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
-import { ApiError, api } from "@/lib/client/api";
+import { api } from "@/lib/client/api";
 import { cn } from "@/lib/cn";
 import type { SourceDocument } from "@/lib/tutor/types";
 import { PageHeader } from "./chrome";
@@ -160,9 +161,9 @@ const DEMO_QUESTIONS = [
 ];
 
 export function StudyStudio({ id }: { id: string }) {
-  const [data, setData] = useState<PreviewResponse | null>(null);
+  const { state } = useLoad(id, () => api<PreviewResponse>(`/api/documents/${id}`), "Couldn't load the Study Studio.");
+  const data = state.status === "ready" ? state.data : null;
   const [fullPages, setFullPages] = useState<Record<number, string>>({});
-  const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"flashcards" | "ask" | "map">("flashcards");
 
   // Flashcards state
@@ -175,26 +176,24 @@ export function StudyStudio({ id }: { id: string }) {
   const [query, setQuery] = useState(DEMO_QUESTIONS[0]);
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
 
+  // Preload page texts for instant Ask-the-Textbook search
   useEffect(() => {
-    api<PreviewResponse>(`/api/documents/${id}`).then(
-      async (res) => {
-        setData(res);
-        // Preload page texts for instant Ask-the-Textbook search
-        const entries = await Promise.all(
-          res.pages.slice(0, 15).map(async (p) => {
-            try {
-              const r = await api<{ page: { text: string } }>(`/api/documents/${id}?page=${p.page}`);
-              return [p.page, r.page.text] as const;
-            } catch {
-              return [p.page, p.preview] as const;
-            }
-          }),
-        );
-        setFullPages(Object.fromEntries(entries));
-      },
-      (err) => setError(err instanceof ApiError ? err.message : "Couldn't load the Study Studio."),
-    );
-  }, [id]);
+    if (!data) return;
+    let live = true;
+    void Promise.all(
+      data.pages.slice(0, 15).map(async (p) => {
+        try {
+          const r = await api<{ page: { text: string } }>(`/api/documents/${id}?page=${p.page}`);
+          return [p.page, r.page.text] as const;
+        } catch {
+          return [p.page, p.preview] as const;
+        }
+      }),
+    ).then((entries) => live && setFullPages(Object.fromEntries(entries)));
+    return () => {
+      live = false;
+    };
+  }, [id, data]);
 
   const allCards = useMemo(() => {
     if (!data) return [];
@@ -251,10 +250,10 @@ export function StudyStudio({ id }: { id: string }) {
     return scored.sort((a, b) => b.score - a.score).slice(0, 4);
   }, [data, fullPages, query]);
 
-  if (error)
+  if (state.status === "error")
     return (
       <Notice tone="bad" title="Study Studio unavailable" action={<LinkButton href="/tutor" size="sm" variant="secondary">Workspace</LinkButton>}>
-        {error}
+        {state.error}
       </Notice>
     );
 

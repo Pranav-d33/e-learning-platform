@@ -2,13 +2,15 @@
 
 import { ArrowLeft, ArrowRight, BookOpenText, CheckCircle, Circle, PaperPlaneTilt } from "@phosphor-icons/react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton, Spinner } from "@/components/ui/spinner";
-import { ApiError, api } from "@/lib/client/api";
+import { api } from "@/lib/client/api";
+import { errorText, useLoad } from "@/lib/client/hooks";
 import { cn } from "@/lib/cn";
+import { quizFlow, startFlow } from "@/lib/tutor/quiz-flow";
 import type { AnswerInput, StudentQuestion } from "@/lib/tutor/types";
 
 interface AttemptView {
@@ -76,29 +78,27 @@ function Options({ q, value, onChange }: { q: StudentQuestion; value: string | u
 export function QuizRunner({ id }: { id: string }) {
   const router = useRouter();
   const storageKey = `alp:attempt:${id}`;
-  const [data, setData] = useState<AttemptView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [idx, setIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, AnswerInput>>({});
-  const [reviewing, setReviewing] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const { state } = useLoad(id, () => api<AttemptView>(`/api/attempts/${id}`), "Couldn't open this quiz.");
+  const data = state.status === "ready" && !state.data.attempt.submittedAt ? state.data : null;
+  const submitted = state.status === "ready" && !!state.data.attempt.submittedAt;
+  const [flow, send] = useReducer(quizFlow, startFlow);
+  const [answers, setAnswers] = useState<Record<string, AnswerInput>>(() => ({}));
+  const idx = flow.index;
+  const reviewing = flow.step !== "answering";
 
   useEffect(() => {
-    api<AttemptView>(`/api/attempts/${id}`)
-      .then((d) => {
-        if (d.attempt.submittedAt) return router.replace(`/tutor/results/${id}`);
-        setData(d);
-        try {
-          const saved = sessionStorage.getItem(storageKey);
-          if (saved) setAnswers(JSON.parse(saved));
-        } catch {
-          /* storage unavailable: answers live in memory only */
-        }
-      })
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Couldn't open this quiz."));
-  }, [id, router, storageKey]);
+    if (submitted) router.replace(`/tutor/results/${id}`);
+  }, [submitted, id, router]);
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(storageKey);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- storage only exists after mount
+      if (saved) setAnswers(JSON.parse(saved));
+    } catch {
+      /* storage unavailable: answers live in memory only */
+    }
+  }, [storageKey]);
 
   const setAnswer = useCallback(
     (qid: string, a: AnswerInput) => {
@@ -132,9 +132,9 @@ export function QuizRunner({ id }: { id: string }) {
   }, [q, reviewing, setAnswer]);
 
   async function submit() {
-    setSubmitting(true);
-    setSubmitError(null);
-    setConfirm(false);
+    // The reducer ignores a second "submit", but this stops the second request itself.
+    if (flow.step === "submitting") return;
+    send({ type: "submit" });
     try {
       await api(`/api/attempts/${id}/submit`, { method: "POST", json: { answers } });
       try {
@@ -144,15 +144,14 @@ export function QuizRunner({ id }: { id: string }) {
       }
       router.replace(`/tutor/results/${id}`);
     } catch (err) {
-      setSubmitError(err instanceof ApiError ? err.message : "Couldn't submit. Your answers are still here — try again.");
-      setSubmitting(false);
+      send({ type: "failed", error: errorText(err, "Couldn't submit. Your answers are still here — try again.") });
     }
   }
 
-  if (error)
+  if (state.status === "error")
     return (
       <Notice tone="bad" title="This quiz can't be opened" action={<LinkButton variant="secondary" size="sm" href="/tutor">Teacher view</LinkButton>}>
-        {error}
+        {state.error}
       </Notice>
     );
   if (!data || !q)
@@ -168,7 +167,7 @@ export function QuizRunner({ id }: { id: string }) {
   const done = data.questions.filter((x) => answered(x, answers[x.id])).length;
   const unanswered = data.questions.map((x, i) => (answered(x, answers[x.id]) ? null : i + 1)).filter((x): x is number => x !== null);
 
-  if (submitting)
+  if (flow.step === "submitting")
     return (
       <div className="grid min-h-[50vh] place-items-center text-center" aria-live="polite">
         <div>
@@ -199,10 +198,7 @@ export function QuizRunner({ id }: { id: string }) {
               <button
                 key={x.id}
                 type="button"
-                onClick={() => {
-                  setIdx(i);
-                  setReviewing(false);
-                }}
+                onClick={() => send({ type: "goto", index: i })}
                 aria-label={`Question ${i + 1}${a ? ", answered" : ", not answered"}`}
                 aria-current={current ? "step" : undefined}
                 className={cn(
@@ -228,7 +224,7 @@ export function QuizRunner({ id }: { id: string }) {
               const shown = x.type === "mcq" ? x.options?.find((o) => o.id === a?.optionId)?.text : a?.text;
               return (
                 <li key={x.id}>
-                  <button type="button" onClick={() => { setIdx(i); setReviewing(false); }} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-paper/60">
+                  <button type="button" onClick={() => send({ type: "goto", index: i })} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-paper/60">
                     {ok ? <CheckCircle weight="fill" className="mt-0.5 size-5 shrink-0 text-accent" /> : <Circle className="mt-0.5 size-5 shrink-0 text-ink-3" />}
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-semibold">
@@ -241,12 +237,12 @@ export function QuizRunner({ id }: { id: string }) {
               );
             })}
           </ul>
-          {submitError && <Notice tone="bad" className="mt-4">{submitError}</Notice>}
+          {flow.step === "reviewing" && flow.error && <Notice tone="bad" className="mt-4">{flow.error}</Notice>}
           <div className="mt-6 flex flex-wrap justify-between gap-3">
-            <Button variant="secondary" onClick={() => setReviewing(false)} icon={<ArrowLeft className="size-4" />}>
+            <Button variant="secondary" onClick={() => send({ type: "goto", index: idx })} icon={<ArrowLeft className="size-4" />}>
               Keep working
             </Button>
-            <Button size="lg" onClick={() => (unanswered.length ? setConfirm(true) : submit())} icon={<PaperPlaneTilt weight="fill" className="size-5" />}>
+            <Button size="lg" onClick={() => (unanswered.length ? send({ type: "confirm" }) : submit())} icon={<PaperPlaneTilt weight="fill" className="size-5" />}>
               Submit answers
             </Button>
           </div>
@@ -273,7 +269,7 @@ export function QuizRunner({ id }: { id: string }) {
                 id={`a-${q.id}`}
                 value={answers[q.id]?.text ?? ""}
                 onChange={(e) => setAnswer(q.id, { text: e.target.value })}
-                onKeyDown={(e) => e.key === "Enter" && (idx < total - 1 ? setIdx(idx + 1) : setReviewing(true))}
+                onKeyDown={(e) => e.key === "Enter" && send(idx < total - 1 ? { type: "goto", index: idx + 1 } : { type: "review" })}
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={120}
@@ -298,15 +294,15 @@ export function QuizRunner({ id }: { id: string }) {
             </div>
           )}
           <div className="mt-8 flex items-center justify-between gap-3">
-            <Button variant="secondary" disabled={idx === 0} onClick={() => setIdx(idx - 1)} icon={<ArrowLeft className="size-4" />}>
+            <Button variant="secondary" disabled={idx === 0} onClick={() => send({ type: "goto", index: idx - 1 })} icon={<ArrowLeft className="size-4" />}>
               Back
             </Button>
             {idx < total - 1 ? (
-              <Button onClick={() => setIdx(idx + 1)}>
+              <Button onClick={() => send({ type: "goto", index: idx + 1 })}>
                 Next <ArrowRight className="size-4" />
               </Button>
             ) : (
-              <Button onClick={() => setReviewing(true)}>
+              <Button onClick={() => send({ type: "review" })}>
                 Review answers <ArrowRight className="size-4" />
               </Button>
             )}
@@ -315,12 +311,12 @@ export function QuizRunner({ id }: { id: string }) {
       )}
 
       <Dialog
-        open={confirm}
-        onClose={() => setConfirm(false)}
+        open={flow.step === "confirming"}
+        onClose={() => send({ type: "cancel" })}
         title={`${unanswered.length} question${unanswered.length === 1 ? " is" : "s are"} not answered`}
         footer={
           <>
-            <Button variant="secondary" onClick={() => { setConfirm(false); setReviewing(false); setIdx(unanswered[0] - 1); }}>
+            <Button variant="secondary" onClick={() => send({ type: "goto", index: unanswered[0] - 1 })}>
               Answer them
             </Button>
             <Button onClick={submit}>Submit anyway</Button>

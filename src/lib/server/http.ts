@@ -1,4 +1,5 @@
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 import type { ZodError } from "zod";
 
 export class HttpError extends Error {
@@ -28,6 +29,7 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
     try {
       return await fn(...args);
     } catch (err) {
+      unstable_rethrow(err); // e.g. the signal that a route is dynamic, raised during the build
       if (err instanceof HttpError) return jsonError(err.status, err.message, err.details);
       console.error("[api] unhandled error", err);
       return jsonError(500, "Something went wrong on the server. Please try again.");
@@ -43,9 +45,12 @@ export type Emit = (event: Record<string, unknown>) => void;
  */
 export function ndjson(run: (emit: Emit) => Promise<Record<string, unknown>>): Response {
   const encoder = new TextEncoder();
+  let cancelled = false; // the work still finishes and is saved; there's just nobody to tell
   const stream = new ReadableStream({
     async start(controller) {
-      const emit: Emit = (event) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      const emit: Emit = (event) => {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
       try {
         const result = await run(emit);
         emit({ stage: "done", ...result });
@@ -56,8 +61,11 @@ export function ndjson(run: (emit: Emit) => Promise<Record<string, unknown>>): R
           emit({ stage: "error", message: "Something went wrong on the server. Please try again." });
         }
       } finally {
-        controller.close();
+        if (!cancelled) controller.close();
       }
+    },
+    cancel() {
+      cancelled = true;
     },
   });
   return new Response(stream, {
@@ -82,6 +90,7 @@ export function rateLimit(req: Request, bucket: string, limit: number, windowMs 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
   const key = `${bucket}:${ip}`;
   const now = Date.now();
+  if (windows.size > 5000) for (const [k, v] of windows) if (now - v.start > windowMs) windows.delete(k);
   const w = windows.get(key);
   if (!w || now - w.start > windowMs) {
     windows.set(key, { start: now, count: 1 });

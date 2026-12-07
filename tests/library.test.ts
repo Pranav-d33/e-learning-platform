@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import * as library from "@/app/api/library/route";
+import { setIdentify } from "@/lib/server/auth";
 import { getChunks } from "@/lib/store/repo";
 import catalogue from "@/lib/library/catalogue.json";
 
@@ -13,6 +14,7 @@ const post = (body: unknown) =>
 describe("textbook library", () => {
   beforeEach(() => {
     setKV(new MemoryKV());
+    setIdentify(async () => ({ uid: "s1", email: "kid@home.test", emailVerified: true }));
     vi.stubEnv("PINECONE_API_KEY", "k");
     vi.stubEnv("PINECONE_INDEX_HOST", "https://idx.test");
     vi.stubGlobal("fetch", async (url: string) => {

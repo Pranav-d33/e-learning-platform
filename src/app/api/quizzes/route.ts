@@ -1,9 +1,12 @@
+import { requireUser } from "@/lib/server/auth";
 import { handle } from "@/lib/server/http";
 import { listAttempts, listQuizzes } from "@/lib/store/repo";
 
 /** GET /api/quizzes — summaries for the teacher dashboard. */
-export const GET = handle(async () => {
-  const [quizzes, attempts] = await Promise.all([listQuizzes(), listAttempts()]);
+export const GET = handle(async (req: Request) => {
+  const user = await requireUser(req);
+  const [all, attempts] = await Promise.all([listQuizzes(), listAttempts()]);
+  const quizzes = all.filter((q) => q.ownerId === user.uid);
   return Response.json({
     quizzes: quizzes.map((q) => {
       const done = attempts.filter((a) => a.quizId === q.id && a.submittedAt);

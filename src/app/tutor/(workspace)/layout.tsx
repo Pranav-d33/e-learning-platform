@@ -1,5 +1,6 @@
 import { House } from "@phosphor-icons/react/dist/ssr";
 import Link from "next/link";
+import { AuthGate } from "@/components/auth";
 import { BrandMark } from "@/components/brand";
 import { ModeBadge, ModeBanner } from "@/components/mode-badge";
 import { SiteFooter } from "@/components/site-footer";
@@ -35,7 +36,9 @@ export default function TutorWorkspaceLayout({ children }: LayoutProps<"/tutor">
       </header>
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-5 pt-8 pb-24">
         <ModeBanner />
-        <div className="mt-6">{children}</div>
+        <div className="mt-6">
+          <AuthGate>{children}</AuthGate>
+        </div>
       </main>
       <SiteFooter />
     </>
