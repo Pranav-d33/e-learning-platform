@@ -23,7 +23,21 @@ test("a student takes a teacher's shared quiz but can't see its answer key or up
   await expect(student.getByRole("heading", { name: "Sources" })).toBeVisible();
   await expect(student.getByRole("heading", { name: "Add a textbook" })).toHaveCount(0);
 
-  await student.getByRole("button", { name: "Sign out" }).click();
-  await expect(student.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  // Deleting the account needs the email typed back, and the sign-in stops working afterwards.
+  await student.getByRole("link", { name: "Account" }).click();
+  await student.getByRole("button", { name: "Delete account" }).click();
+  const confirm = student.getByRole("button", { name: "Delete everything" });
+  await expect(confirm).toBeDisabled();
+  await student.getByLabel(/to confirm/).fill(email);
+  await confirm.click();
+  await expect(student).toHaveURL(/\/$/);
+  await student.goto("/tutor");
+  await student.getByLabel("Email").fill(email);
+  await student.getByLabel("Password").fill("e2e-only-password");
+  await student.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(student.getByText("That email and password don't match.")).toBeVisible();
+
+  await student.getByRole("link", { name: "Privacy" }).click();
+  await expect(student.getByRole("heading", { name: "Privacy" })).toBeVisible();
   await context.close();
 });

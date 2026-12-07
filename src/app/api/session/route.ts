@@ -1,13 +1,10 @@
 import { getAuth } from "firebase-admin/auth";
 import { z } from "zod";
-import { SESSION_COOKIE, currentUser, requireAuthConfig } from "@/lib/server/auth";
+import { currentUser, requireAuthConfig, sessionCookie } from "@/lib/server/auth";
 import { adminApp } from "@/lib/server/firebase";
 import { HttpError, handle, rateLimit, readJson } from "@/lib/server/http";
 
 const DAYS = 5;
-const cookie = (value: string, maxAge: number) =>
-  `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.NODE_ENV === "production" ? "; Secure" : ""}`;
-
 /** GET — who is signed in. */
 export const GET = handle(async (req: Request) => {
   const user = await currentUser(req);
@@ -30,8 +27,8 @@ export const POST = handle(async (req: Request) => {
   } catch {
     throw new HttpError(401, "That sign-in couldn't be verified. Please sign in again.");
   }
-  return Response.json({ ok: true }, { headers: { "set-cookie": cookie(session, DAYS * 86_400) } });
+  return Response.json({ ok: true }, { headers: { "set-cookie": sessionCookie(session, DAYS * 86_400) } });
 });
 
 /** DELETE — sign out. */
-export const DELETE = handle(async () => Response.json({ ok: true }, { headers: { "set-cookie": cookie("", 0) } }));
+export const DELETE = handle(async () => Response.json({ ok: true }, { headers: { "set-cookie": sessionCookie("", 0) } }));

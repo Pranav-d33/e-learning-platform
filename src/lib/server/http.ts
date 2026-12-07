@@ -1,6 +1,7 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import type { ZodError } from "zod";
+import { reportError } from "./report";
 
 export class HttpError extends Error {
   constructor(
@@ -31,7 +32,7 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
     } catch (err) {
       unstable_rethrow(err); // e.g. the signal that a route is dynamic, raised during the build
       if (err instanceof HttpError) return jsonError(err.status, err.message, err.details);
-      console.error("[api] unhandled error", err);
+      await reportError(err, "api");
       return jsonError(500, "Something went wrong on the server. Please try again.");
     }
   };
@@ -57,7 +58,7 @@ export function ndjson(run: (emit: Emit) => Promise<Record<string, unknown>>): R
       } catch (err) {
         if (err instanceof HttpError) emit({ stage: "error", message: err.message, ...err.details });
         else {
-          console.error("[api] stream error", err);
+          await reportError(err, "api stream");
           emit({ stage: "error", message: "Something went wrong on the server. Please try again." });
         }
       } finally {

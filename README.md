@@ -96,6 +96,8 @@ Everything except the Firebase settings is optional. Keys are read only on the s
 | `DATA_DIR` | Local storage folder | `.data` (or `/tmp/alp-data` on Vercel) |
 | `MAX_UPLOAD_MB` / `MAX_PDF_PAGES` | Upload limits (enforced in UI and API) | `15` / `250` (capped at 4.5 MB on Vercel — see below) |
 | `AI_DAILY_LIMIT_STUDENT` / `AI_DAILY_LIMIT_TEACHER` / `AI_DAILY_LIMIT_TOTAL` | Daily AI actions per account and for everyone together (resets 00:00 UTC) | `30` / `200` / `1000` |
+| `ERROR_WEBHOOK_URL` | Slack or Discord webhook for server-error alerts (error type and first line only) | unset → server logs only |
+| `NEXT_PUBLIC_PRIVACY_CONTACT` | Contact address shown on `/privacy` | unset → "the person who runs this site" |
 | `DEMO_MODE` | Force deterministic demo behaviour even with a key | `false` |
 | `PUBLIC_APP_URL` | Sent as `HTTP-Referer` to OpenRouter | `http://localhost:3000` |
 
@@ -198,6 +200,7 @@ Platform notes:
 * **Upload size**: Vercel functions reject request bodies over **4.5 MB**, so the effective limit there is
   4.5 MB (the UI shows it). Larger books: upload a chapter, or self-host.
 * **Persistence**: Firestore. The demo reader and all Early Learning content are built in.
+* **Region**: `vercel.json` runs functions in Mumbai (`bom1`), next to the database. Change both together.
 * **Timeouts**: generation and grading routes set `maxDuration` (60–120 s).
 
 ---

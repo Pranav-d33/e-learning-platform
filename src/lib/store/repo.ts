@@ -128,7 +128,7 @@ export async function deleteDocument(doc: SourceDocument): Promise<void> {
     ...Array.from({ length: doc.parts.pages }, (_, i) => `pages:${doc.id}:${i}`),
     ...Array.from({ length: doc.parts.chunks }, (_, i) => `chunks:${doc.id}:${i}`),
   ];
-  await kv.del(keys);
+  await kv.del([...keys, ...(await kv.keys(`study:${doc.id}:`))]); // notes made from it go too
   chunkCache.delete(doc.id);
 }
 
@@ -159,6 +159,7 @@ export async function deleteQuiz(id: string): Promise<void> {
 
 export async function saveAttempt(attempt: Attempt): Promise<void> {
   await getKV().set(`attempt:${attempt.id}`, attempt);
+  if (attempt.ownerId) await getKV().set(`idx:taken:${attempt.ownerId}:${attempt.id}`, 1);
   // Only finished attempts are ever listed.
   if (attempt.submittedAt) await getKV().set(`idx:attempt:${attempt.quizId}:${attempt.id}`, 1);
 }
@@ -171,4 +172,31 @@ export async function getAttempt(id: string): Promise<Attempt | null> {
 export async function listAttemptsFor(quizId: string): Promise<Attempt[]> {
   const attempts = await readIndexed<Attempt>(`idx:attempt:${quizId}:`, "attempt:");
   return attempts.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+
+/* ----------------------------------------------------------------- accounts */
+
+async function deleteAttempt(id: string) {
+  const attempt = await getAttempt(id);
+  await getKV().del([
+    `attempt:${id}`,
+    ...(attempt ? [`idx:attempt:${attempt.quizId}:${id}`] : []),
+    ...(attempt?.ownerId ? [`idx:taken:${attempt.ownerId}:${id}`] : []),
+  ]);
+}
+
+/**
+ * Removes what a user created: uploads, quizzes (with everyone's attempts on them, which can't be shown without the quiz),
+ * their own answers to other people's quizzes, and their list of sources. Shared library chapters stay.
+ */
+export async function deleteUserData(userId: string): Promise<void> {
+  const kv = getKV();
+  const idsIn = async (prefix: string) => (await kv.keys(prefix)).map((k) => k.slice(prefix.length));
+  for (const id of await idsIn(`idx:quiz:${userId}:`)) {
+    for (const attemptId of await idsIn(`idx:attempt:${id}:`)) await deleteAttempt(attemptId);
+    await deleteQuiz(id);
+  }
+  for (const id of await idsIn(`idx:taken:${userId}:`)) await deleteAttempt(id);
+  for (const doc of await listDocumentsFor(userId)) if (doc.ownerId === userId) await deleteDocument(doc);
+  await kv.del(await kv.keys(`idx:doc:${userId}:`));
 }

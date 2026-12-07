@@ -9,6 +9,7 @@ import {
   signInWithPopup,
   type UserCredential,
 } from "@firebase/auth";
+import Link from "next/link";
 import { createContext, useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
@@ -150,6 +151,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         <span>
           {user.email} · {user.role === "teacher" ? "Teacher" : "Student"}
         </span>
+        <Link href="/tutor/account" className="font-semibold text-accent-ink underline">
+          Account
+        </Link>
         <button
           type="button"
           className="font-semibold text-accent-ink underline"

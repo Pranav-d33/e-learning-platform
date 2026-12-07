@@ -45,6 +45,16 @@ export function setIdentify(fn: typeof fromCookie | null) {
   identify = fn ?? fromCookie;
 }
 
+let removeIdentity = (uid: string) => getAuth(adminApp()).deleteUser(uid);
+/** Test hook. */
+export function setDeleteIdentity(fn: (uid: string) => Promise<void>) {
+  removeIdentity = fn;
+}
+export const deleteIdentity = (uid: string) => removeIdentity(uid);
+
+export const sessionCookie = (value: string, maxAge: number) =>
+  `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.NODE_ENV === "production" ? "; Secure" : ""}`;
+
 export async function currentUser(req: Request): Promise<User | null> {
   const identity = await identify(req);
   return identity && { ...identity, role: roleFor(identity) };
