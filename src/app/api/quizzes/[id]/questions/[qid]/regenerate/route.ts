@@ -1,3 +1,4 @@
+import { takeAiCredit } from "@/lib/server/usage";
 import { ownQuiz } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
@@ -13,6 +14,6 @@ export const POST = handle(async (req: NextRequest, ctx: RouteContext<"/api/quiz
   const user = await requireUser(req);
   const { id, qid } = await ctx.params;
   await ownQuiz(user, id);
-  const quiz = await regenerateQuestion(id, qid);
+  const quiz = await regenerateQuestion(id, qid, () => takeAiCredit(user));
   return Response.json({ quiz, startProblems: quizStartProblems(quiz.questions) });
 });

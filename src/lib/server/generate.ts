@@ -13,6 +13,7 @@ import { getChunks, getQuiz, saveQuiz } from "@/lib/store/repo";
 import { getOrImportDocument } from "./library";
 import { HttpError, type Emit } from "./http";
 import { withQuizLock } from "./lock";
+import { LIMIT_MESSAGE, type MayUseAi } from "./usage";
 
 function scopeLabel(doc: SourceDocument, config: QuizConfig): string {
   const { chapter, pageFrom, pageTo } = config.scope;
@@ -88,11 +89,12 @@ async function checkQuestions(raw: Question[], supplied: Chunk[], llm: LlmConfig
 }
 
 /** POST /api/quizzes/generate */
-export async function generateQuiz(config: QuizConfig, emit: Emit, opts: { forceDemo?: boolean; ownerId?: string } = {}): Promise<Quiz> {
+export async function generateQuiz(config: QuizConfig, emit: Emit, opts: { forceDemo?: boolean; ownerId?: string; mayUseAi?: MayUseAi } = {}): Promise<Quiz> {
   const base = getAiConfig();
   // forceDemo: the teacher chose the deterministic generator after a live-model failure.
   const ai = opts.forceDemo ? { ...base, mode: "demo" as const, llm: null } : base;
   const { doc, chunks } = await loadScoped(config);
+  if (ai.llm && opts.mayUseAi && !(await opts.mayUseAi())) throw new HttpError(429, LIMIT_MESSAGE, { canUseDemo: true });
   emit({ stage: "retrieving" });
   const selection = selectContext({
     chunks,
@@ -195,11 +197,11 @@ export function configFromQuiz(quiz: Quiz): QuizConfig {
 }
 
 /** POST /api/quizzes/:id/questions/:qid/regenerate — replaces one question in place. */
-export function regenerateQuestion(quizId: string, questionId: string): Promise<Quiz> {
-  return withQuizLock(quizId, () => replaceQuestion(quizId, questionId));
+export function regenerateQuestion(quizId: string, questionId: string, mayUseAi?: MayUseAi): Promise<Quiz> {
+  return withQuizLock(quizId, () => replaceQuestion(quizId, questionId, mayUseAi));
 }
 
-async function replaceQuestion(quizId: string, questionId: string): Promise<Quiz> {
+async function replaceQuestion(quizId: string, questionId: string, mayUseAi?: MayUseAi): Promise<Quiz> {
   const quiz = await getQuiz(quizId);
   if (!quiz) throw new HttpError(404, "Quiz not found.");
   const index = quiz.questions.findIndex((q) => q.id === questionId);
@@ -213,6 +215,7 @@ async function replaceQuestion(quizId: string, questionId: string): Promise<Quiz
   let raw: Question[] = [];
   let supplied: Chunk[];
   if (ai.llm) {
+    if (mayUseAi && !(await mayUseAi())) throw new HttpError(429, LIMIT_MESSAGE);
     const selection = selectContext({ chunks, scope: config.scope, objective: config.learningObjective });
     supplied = selection.chunks;
     try {

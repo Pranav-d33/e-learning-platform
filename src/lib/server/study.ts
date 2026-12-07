@@ -10,6 +10,7 @@ import { cleanChapterText, splitSentences, tokenize } from "@/lib/tutor/text";
 import type { Chunk, SourceDocument } from "@/lib/tutor/types";
 import { HttpError } from "./http";
 import { getOrImportDocument } from "./library";
+import type { MayUseAi } from "./usage";
 
 export type Lang = "book" | "en" | "mr";
 export type StudyKind = "summary" | "terms" | "cards";
@@ -64,9 +65,10 @@ async function cached<T>(key: string, make: () => Promise<Study<T>>): Promise<St
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Runs the model when a key is configured (retrying brief outages, then a second model); else/after failure the rule-based version. */
-async function withAi<T>(run: (llm: NonNullable<ReturnType<typeof getAiConfig>["llm"]>) => Promise<T>, basic: () => T): Promise<Study<T>> {
+async function withAi<T>(run: (llm: NonNullable<ReturnType<typeof getAiConfig>["llm"]>) => Promise<T>, basic: () => T, mayUseAi?: MayUseAi): Promise<Study<T>> {
   const llm = getAiConfig().llm;
-  if (llm) {
+  // Over the allowance degrades to the rule-based version, like a busy model; cached notes never get here.
+  if (llm && (!mayUseAi || (await mayUseAi()))) {
     const tries = [llm, llm, ...fallbackLlm(llm)];
     for (const [i, cfg] of tries.entries()) {
       try {
@@ -80,7 +82,7 @@ async function withAi<T>(run: (llm: NonNullable<ReturnType<typeof getAiConfig>["
   return { data: basic(), source: "basic" };
 }
 
-export async function getSummary(docId: string, lang: Lang): Promise<Study<Summary>> {
+export async function getSummary(docId: string, lang: Lang, mayUseAi?: MayUseAi): Promise<Study<Summary>> {
   const { doc, text } = await load(docId);
   return cached(`study:${docId}:summary:${lang}`, () =>
     withAi(
@@ -95,11 +97,12 @@ export async function getSummary(docId: string, lang: Lang): Promise<Study<Summa
         return out;
       },
       () => basicSummary(text),
+      mayUseAi,
     ),
   );
 }
 
-export async function getTerms(docId: string, lang: Lang): Promise<Study<Term[]>> {
+export async function getTerms(docId: string, lang: Lang, mayUseAi?: MayUseAi): Promise<Study<Term[]>> {
   const { doc, text } = await load(docId);
   return cached(`study:${docId}:terms:${lang}`, () =>
     withAi(
@@ -114,11 +117,12 @@ export async function getTerms(docId: string, lang: Lang): Promise<Study<Term[]>
         return out.terms;
       },
       () => basicTerms(text),
+      mayUseAi,
     ),
   );
 }
 
-export async function getCards(docId: string, lang: Lang): Promise<Study<Card[]>> {
+export async function getCards(docId: string, lang: Lang, mayUseAi?: MayUseAi): Promise<Study<Card[]>> {
   const { doc, text } = await load(docId);
   return cached(`study:${docId}:cards:${lang}`, () =>
     withAi(
@@ -133,6 +137,7 @@ export async function getCards(docId: string, lang: Lang): Promise<Study<Card[]>
         return out.cards;
       },
       () => basicCards(text),
+      mayUseAi,
     ),
   );
 }
@@ -146,7 +151,7 @@ export interface Answer {
 const Answer_ = z.object({ answer: z.coerce.string(), found: z.coerce.boolean().default(true), sources: z.array(z.coerce.string()).default([]) });
 
 /** Answers a question using only the best-matching passages of this one chapter. */
-export async function askChapter(docId: string, question: string, lang: Lang): Promise<Study<Answer>> {
+export async function askChapter(docId: string, question: string, lang: Lang, mayUseAi?: MayUseAi): Promise<Study<Answer>> {
   const { doc, chunks } = await load(docId);
   const scores = bm25Scores(question, chunks);
   const ranked = chunks
@@ -182,5 +187,6 @@ export async function askChapter(docId: string, question: string, lang: Lang): P
       return { answer: out.answer.trim(), evidence: out.found ? evidence : [], found: out.found };
     },
     basic,
+    mayUseAi,
   );
 }

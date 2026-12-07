@@ -59,14 +59,27 @@ async function readParts<T>(prefix: string, count: number): Promise<T[]> {
   return parts.flatMap((p) => p ?? []);
 }
 
+/* ------------------------------------------------------------------ indexes */
+
+// `idx:<kind>:<owner>:<id>` entries let a list read only its own records, never the whole database.
+
+async function readIndexed<T>(index: string, prefix: string): Promise<T[]> {
+  const kv = getKV();
+  const keys = await kv.keys(index);
+  const found = await Promise.all(keys.map((k) => kv.get<T>(`${prefix}${k.slice(index.length)}`)));
+  return found.filter(Boolean) as T[];
+}
+
 /* ---------------------------------------------------------------- documents */
 
-export async function listDocuments(): Promise<SourceDocument[]> {
-  const kv = getKV();
-  const keys = await kv.keys("doc:");
-  const docs = (await Promise.all(keys.map((k) => kv.get<SourceDocument>(k)))).filter(Boolean) as SourceDocument[];
-  docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return [demo().doc, ...docs];
+/** The demo reader, then what this user uploaded or added from the library, newest first. */
+export async function listDocumentsFor(userId: string): Promise<SourceDocument[]> {
+  const docs = await readIndexed<SourceDocument>(`idx:doc:${userId}:`, "doc:");
+  return [demo().doc, ...docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt))];
+}
+
+export async function addToSources(userId: string, documentId: string): Promise<void> {
+  await getKV().set(`idx:doc:${userId}:${documentId}`, 1);
 }
 
 export async function getDocument(id: string): Promise<SourceDocument | null> {
@@ -77,6 +90,7 @@ export async function getDocument(id: string): Promise<SourceDocument | null> {
 export async function saveDocument(doc: SourceDocument): Promise<void> {
   if (doc.isDemo) throw new Error("The demo document is read-only");
   await getKV().set(`doc:${doc.id}`, { ...doc, updatedAt: new Date().toISOString() });
+  if (doc.ownerId) await addToSources(doc.ownerId, doc.id);
 }
 
 export async function savePagesAndChunks(doc: SourceDocument, pages: PageText[], chunks: Chunk[]) {
@@ -105,6 +119,7 @@ export async function deleteDocument(doc: SourceDocument): Promise<void> {
   const kv = getKV();
   const keys = [
     `doc:${doc.id}`,
+    ...(doc.ownerId ? [`idx:doc:${doc.ownerId}:${doc.id}`] : []),
     ...Array.from({ length: doc.parts.pages }, (_, i) => `pages:${doc.id}:${i}`),
     ...Array.from({ length: doc.parts.chunks }, (_, i) => `chunks:${doc.id}:${i}`),
   ];
@@ -117,6 +132,7 @@ export async function deleteDocument(doc: SourceDocument): Promise<void> {
 export async function saveQuiz(quiz: Quiz): Promise<Quiz> {
   const next = { ...quiz, updatedAt: new Date().toISOString() };
   await getKV().set(`quiz:${quiz.id}`, next);
+  if (quiz.ownerId) await getKV().set(`idx:quiz:${quiz.ownerId}:${quiz.id}`, 1);
   return next;
 }
 
@@ -124,30 +140,30 @@ export async function getQuiz(id: string): Promise<Quiz | null> {
   return getKV().get<Quiz>(`quiz:${id}`);
 }
 
-export async function listQuizzes(): Promise<Quiz[]> {
-  const kv = getKV();
-  const keys = await kv.keys("quiz:");
-  const quizzes = (await Promise.all(keys.map((k) => kv.get<Quiz>(k)))).filter(Boolean) as Quiz[];
+export async function listQuizzesFor(userId: string): Promise<Quiz[]> {
+  const quizzes = await readIndexed<Quiz>(`idx:quiz:${userId}:`, "quiz:");
   return quizzes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function deleteQuiz(id: string): Promise<void> {
-  await getKV().del([`quiz:${id}`]);
+  const owner = (await getQuiz(id))?.ownerId;
+  await getKV().del([`quiz:${id}`, ...(owner ? [`idx:quiz:${owner}:${id}`] : [])]);
 }
 
 /* ----------------------------------------------------------------- attempts */
 
 export async function saveAttempt(attempt: Attempt): Promise<void> {
   await getKV().set(`attempt:${attempt.id}`, attempt);
+  // Only finished attempts are ever listed.
+  if (attempt.submittedAt) await getKV().set(`idx:attempt:${attempt.quizId}:${attempt.id}`, 1);
 }
 
 export async function getAttempt(id: string): Promise<Attempt | null> {
   return getKV().get<Attempt>(`attempt:${id}`);
 }
 
-export async function listAttempts(): Promise<Attempt[]> {
-  const kv = getKV();
-  const keys = await kv.keys("attempt:");
-  const attempts = (await Promise.all(keys.map((k) => kv.get<Attempt>(k)))).filter(Boolean) as Attempt[];
+/** Submitted attempts on one quiz, newest first. */
+export async function listAttemptsFor(quizId: string): Promise<Attempt[]> {
+  const attempts = await readIndexed<Attempt>(`idx:attempt:${quizId}:`, "attempt:");
   return attempts.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }

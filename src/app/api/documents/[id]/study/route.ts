@@ -1,3 +1,4 @@
+import { takeAiCredit } from "@/lib/server/usage";
 import { assertCanSeeDocument } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
@@ -17,6 +18,7 @@ export const POST = handle(async (req: NextRequest, ctx: RouteContext<"/api/docu
   const body = Body.safeParse(await readJson(req));
   if (!body.success) throw new HttpError(400, "Send { kind: summary | terms | cards }.");
   const { kind, lang } = body.data;
-  const result = kind === "summary" ? await getSummary(id, lang) : kind === "terms" ? await getTerms(id, lang) : await getCards(id, lang);
+  const make = kind === "summary" ? getSummary : kind === "terms" ? getTerms : getCards;
+  const result = await make(id, lang, () => takeAiCredit(user));
   return Response.json(result);
 });

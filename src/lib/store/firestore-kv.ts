@@ -26,6 +26,15 @@ export class FirestoreKV implements KV {
     const found = await this.db.collection("kv").where("k", ">=", prefix).where("k", "<", `${prefix}\uf8ff`).select("k").get();
     return found.docs.map((d) => d.get("k") as string);
   }
+  // shortcut: the shared daily total is one document, good for about one write a second; shard it if traffic outgrows that
+  async increment(key: string) {
+    const ref = this.ref(key, "counters");
+    return this.db.runTransaction(async (tx) => {
+      const next = (((await tx.get(ref)).get("n") as number | undefined) ?? 0) + 1;
+      tx.set(ref, { n: next });
+      return next;
+    });
+  }
   async acquire(key: string, ttlSeconds: number) {
     const ref = this.ref(key, "locks");
     return this.db.runTransaction(async (tx) => {

@@ -1,3 +1,4 @@
+import { takeAiCredit } from "@/lib/server/usage";
 import { assertCanSeeDocument } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
@@ -16,5 +17,5 @@ export const POST = handle(async (req: NextRequest, ctx: RouteContext<"/api/docu
   await assertCanSeeDocument(user, id);
   const body = Body.safeParse(await readJson(req));
   if (!body.success) throw new HttpError(400, "Ask a question (2–400 characters).");
-  return Response.json(await askChapter(id, body.data.question, body.data.lang));
+  return Response.json(await askChapter(id, body.data.question, body.data.lang, () => takeAiCredit(user)));
 });

@@ -1,16 +1,16 @@
-import { canSeeDocument } from "@/lib/server/access";
+import { takeAiCredit } from "@/lib/server/usage";
 import { requireTeacher, requireUser } from "@/lib/server/auth";
 import { z } from "zod";
 import { HttpError, handle, jsonError, ndjson, rateLimit, uploadLimits } from "@/lib/server/http";
 import { ingestPdf, validateUpload } from "@/lib/server/ingest";
-import { listDocuments } from "@/lib/store/repo";
+import { listDocumentsFor } from "@/lib/store/repo";
 
 export const maxDuration = 60;
 
 /** GET /api/documents — metadata and status only, never raw text. */
 export const GET = handle(async (req: Request) => {
   const user = await requireUser(req);
-  const documents = (await listDocuments()).filter((d) => canSeeDocument(user, d));
+  const documents = await listDocumentsFor(user.uid);
   return Response.json({ documents });
 });
 
@@ -48,7 +48,7 @@ export const POST = handle(async (req: Request) => {
 
   return ndjson(async (emit) => {
     emit({ stage: "uploaded", bytes: bytes.byteLength });
-    const document = await ingestPdf({ bytes, filename: file.name, mimeType: file.type, ownerId: user.uid, ...meta.data }, emit);
+    const document = await ingestPdf({ bytes, filename: file.name, mimeType: file.type, ownerId: user.uid, mayUseAi: () => takeAiCredit(user), ...meta.data }, emit);
     return { document };
   });
 });

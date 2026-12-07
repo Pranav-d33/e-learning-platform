@@ -95,6 +95,7 @@ Everything except the Firebase settings is optional. Keys are read only on the s
 | `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT`, `TEACHER_EMAILS` | Sign-in and Firestore ([setup](#accounts-and-database)) | without a project: local files, no sign-in possible |
 | `DATA_DIR` | Local storage folder | `.data` (or `/tmp/alp-data` on Vercel) |
 | `MAX_UPLOAD_MB` / `MAX_PDF_PAGES` | Upload limits (enforced in UI and API) | `15` / `250` (capped at 4.5 MB on Vercel — see below) |
+| `AI_DAILY_LIMIT_STUDENT` / `AI_DAILY_LIMIT_TEACHER` / `AI_DAILY_LIMIT_TOTAL` | Daily AI actions per account and for everyone together (resets 00:00 UTC) | `30` / `200` / `1000` |
 | `DEMO_MODE` | Force deterministic demo behaviour even with a key | `false` |
 | `PUBLIC_APP_URL` | Sent as `HTTP-Referer` to OpenRouter | `http://localhost:3000` |
 

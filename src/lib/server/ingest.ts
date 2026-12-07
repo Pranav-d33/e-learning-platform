@@ -9,6 +9,7 @@ import { encodeVector } from "@/lib/tutor/retrieve";
 import type { SourceDocument } from "@/lib/tutor/types";
 import { saveDocument, savePagesAndChunks } from "@/lib/store/repo";
 import { HttpError, uploadLimits, type Emit } from "./http";
+import { LIMIT_MESSAGE, type MayUseAi } from "./usage";
 
 export interface UploadInput {
   bytes: Uint8Array;
@@ -18,6 +19,7 @@ export interface UploadInput {
   grade: number;
   subject: string;
   ownerId: string;
+  mayUseAi?: MayUseAi;
 }
 
 /** Rejects unsupported or oversized files before any processing (PRD §13). */
@@ -91,6 +93,7 @@ export async function ingestPdf(input: UploadInput, emit: Emit): Promise<SourceD
   const emb = getAiConfig().embeddings;
   if (emb && chunks.length) {
     try {
+      if (input.mayUseAi && !(await input.mayUseAi())) throw new AiError("rate_limit", LIMIT_MESSAGE);
       const vectors: number[][] = [];
       for (let i = 0; i < chunks.length; i += 64) {
         vectors.push(...(await embedTexts(emb, chunks.slice(i, i + 64).map((c) => c.text))));

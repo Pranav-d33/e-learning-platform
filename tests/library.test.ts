@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import * as library from "@/app/api/library/route";
 import { setIdentify } from "@/lib/server/auth";
-import { getChunks } from "@/lib/store/repo";
+import { getChunks, listDocumentsFor } from "@/lib/store/repo";
 import catalogue from "@/lib/library/catalogue.json";
 
 const book = (catalogue as unknown as { chapters: [string, number, string, number][] }[]).find((b) => b.chapters.some((c) => c[3] >= 2))!;
@@ -44,6 +44,9 @@ describe("textbook library", () => {
     expect(chunks.every((c) => c.chapter === title)).toBe(true);
     const again = await (await library.POST(post({ chapterId }))).json();
     expect(again.document.id).toBe(document.id);
+    // It is in this user's sources, and nobody else's.
+    expect((await listDocumentsFor("s1")).map((d) => d.id)).toContain(document.id);
+    expect((await listDocumentsFor("s2")).map((d) => d.id)).toEqual(["demo-reader"]);
   });
 
   it("rejects unknown chapters", async () => {

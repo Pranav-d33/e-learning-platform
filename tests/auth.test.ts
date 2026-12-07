@@ -138,3 +138,26 @@ describe("stored parts", () => {
     for (const part of splitParts(hindi)) expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThanOrEqual(700_000);
   });
 });
+
+describe("listing", () => {
+  it("never reads other people's records", async () => {
+    const kv = new MemoryKV();
+    setKV(kv);
+    as(teacher);
+    await saveDocument({ ...demoDocument(), id: "mine", isDemo: false, ownerId: teacher.uid });
+    const { quizId } = await makeQuiz();
+    const { attempt } = await (await attempts.POST(req("POST"), p({ id: quizId }))).json();
+    await submit.POST(req("POST", { answers: {} }), p({ id: attempt.id }));
+
+    as(otherTeacher);
+    const read = vi.spyOn(kv, "get");
+    await documents.GET(req());
+    await quizzes.GET(req());
+    expect(read.mock.calls.map(([key]) => key)).toEqual([]);
+
+    as(teacher);
+    expect((await (await quizzes.GET(req())).json()).quizzes).toMatchObject([{ id: quizId, attempts: 1, lastAttempt: { id: attempt.id } }]);
+    await quizById.DELETE(req("DELETE"), p({ id: quizId }));
+    expect((await (await quizzes.GET(req())).json()).quizzes).toEqual([]);
+  });
+});

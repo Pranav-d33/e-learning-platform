@@ -1,3 +1,4 @@
+import { takeAiCredit } from "@/lib/server/usage";
 import { ownAttempt } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
@@ -15,5 +16,5 @@ export const POST = handle(async (req: NextRequest, ctx: RouteContext<"/api/atte
   await ownAttempt(user, id);
   const parsed = SubmitSchema.safeParse(await readJson(req));
   if (!parsed.success) throw new HttpError(400, zodMessage(parsed.error));
-  return Response.json(await submitAttempt(id, parsed.data.answers));
+  return Response.json(await submitAttempt(id, parsed.data.answers, () => takeAiCredit(user)));
 });

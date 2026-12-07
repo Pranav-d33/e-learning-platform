@@ -11,6 +11,7 @@ import { getAttempt, getChunks, getQuiz, saveAttempt, saveQuiz } from "@/lib/sto
 import { HttpError } from "./http";
 import { getOrImportDocument } from "./library";
 import { withLock, withQuizLock } from "./lock";
+import { LIMIT_MESSAGE, type MayUseAi } from "./usage";
 
 /** Removes everything a student must not see before submitting: keys, rubrics, evidence. */
 export function toStudentQuestion(q: Question, order?: string[]): StudentQuestion {
@@ -95,11 +96,12 @@ async function evidenceFor(q: Question): Promise<string> {
   return [...new Set(parts)].join("\n---\n").slice(0, 3500);
 }
 
-async function evaluateOpen(q: Question, answer: AnswerInput | undefined): Promise<Omit<AnswerEvaluation, "id" | "attemptId">> {
+async function evaluateOpen(q: Question, answer: AnswerInput | undefined, allowed: boolean): Promise<Omit<AnswerEvaluation, "id" | "attemptId">> {
   const text = answer?.text?.trim() ?? "";
   const llm = getAiConfig().llm;
   if (!text || !llm) return demoEvaluate(q, answer);
   try {
+    if (!allowed) throw new AiError("rate_limit", LIMIT_MESSAGE);
     return await evaluateAnswer(llm, q, text, await evidenceFor(q));
   } catch (err) {
     console.warn("[attempts] evaluation failed", err);
@@ -137,27 +139,31 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
 }
 
 /** POST /api/attempts/:id/submit — idempotent: resubmitting returns the stored result. */
-export async function submitAttempt(attemptId: string, answers: Record<string, AnswerInput>) {
+export async function submitAttempt(attemptId: string, answers: Record<string, AnswerInput>, mayUseAi?: MayUseAi) {
   return withLock(`attempt:${attemptId}`, "Your answers are already being checked. Wait a moment, then open the results.", () =>
-    scoreAttempt(attemptId, answers),
+    scoreAttempt(attemptId, answers, mayUseAi),
   );
 }
 
-async function scoreAttempt(attemptId: string, answers: Record<string, AnswerInput>) {
+async function scoreAttempt(attemptId: string, answers: Record<string, AnswerInput>, mayUseAi?: MayUseAi) {
   const attempt = await getAttempt(attemptId);
   if (!attempt) throw new HttpError(404, "This quiz attempt was not found.");
   if (attempt.submittedAt) return getResults(attemptId);
   const quiz = await getQuiz(attempt.quizId);
   if (!quiz) throw new HttpError(404, "The quiz for this attempt no longer exists.");
 
-  const evaluations = await pool(questionsOf(quiz, attempt), 3, async (q) => {
+  const questions = questionsOf(quiz, attempt);
+  const needsModel = !!getAiConfig().llm && questions.some((q) => q.type !== "mcq" && q.type !== "fill_blank" && answers[q.id]?.text?.trim());
+  const allowed = !needsModel || !mayUseAi || (await mayUseAi());
+
+  const evaluations = await pool(questions, 3, async (q) => {
     const a = answers[q.id];
     const e =
       q.type === "mcq"
         ? scoreMcq(q, a?.optionId && q.options?.some((o) => o.id === a.optionId) ? a : undefined)
         : q.type === "fill_blank"
           ? scoreFillBlank(q, a)
-          : await evaluateOpen(q, a);
+          : await evaluateOpen(q, a, allowed);
     return { ...e, id: randomUUID(), attemptId } satisfies AnswerEvaluation;
   });
   const done: Attempt = {

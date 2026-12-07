@@ -14,6 +14,8 @@ export interface KV {
   /** Takes an exclusive lock that expires by itself; false if someone else holds it. */
   acquire(key: string, ttlSeconds: number): Promise<boolean>;
   release(key: string): Promise<void>;
+  /** Adds one to a counter and returns the new value, without losing concurrent additions. */
+  increment(key: string): Promise<number>;
 }
 
 export class MemoryKV implements KV {
@@ -21,6 +23,12 @@ export class MemoryKV implements KV {
   readonly durable = false;
   private map = new Map<string, string>();
   private locks = new Map<string, number>();
+  private counters = new Map<string, number>();
+  async increment(key: string) {
+    const next = (this.counters.get(key) ?? 0) + 1;
+    this.counters.set(key, next);
+    return next;
+  }
   async acquire(key: string, ttlSeconds: number) {
     if ((this.locks.get(key) ?? 0) > Date.now()) return false;
     this.locks.set(key, Date.now() + ttlSeconds * 1000);
@@ -53,6 +61,17 @@ export class FileKV implements KV {
   ) {}
   private file(key: string) {
     return path.join(this.dir, `${encodeURIComponent(key)}.json`);
+  }
+  private queue: Promise<unknown> = Promise.resolve();
+  // shortcut: serialised within one process only; use Firestore when running more than one instance
+  increment(key: string): Promise<number> {
+    const next = this.queue.then(async () => {
+      const value = ((await this.get<number>(key)) ?? 0) + 1;
+      await this.set(key, value);
+      return value;
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
   }
   private lockFile(key: string) {
     return path.join(this.dir, `${encodeURIComponent(key)}.lock`);

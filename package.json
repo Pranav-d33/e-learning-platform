@@ -14,7 +14,7 @@
     "assets:glyphs": "node scripts/build-hindi-glyphs.mjs",
     "assets:pictures": "tsx scripts/fetch-pictures.mts",
     "assets:samples": "tsx scripts/make-sample-pdfs.mts",
-    "test:e2e": "npx -y firebase-tools@15 emulators:exec --project demo-alp \"playwright test\"",
+    "test:e2e": "npx -y firebase-tools@15 emulators:exec --project demo-alp \"vitest run tests/firestore.test.ts && playwright test\"",
     "dev:emulators": "NEXT_PUBLIC_FIREBASE_API_KEY=demo NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-alp NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIREBASE_PROJECT_ID=demo-alp npx -y firebase-tools@15 emulators:exec --project demo-alp \"next dev\"",
     "warm": "node scripts/warm-library.mjs"
   },
