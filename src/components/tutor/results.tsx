@@ -7,8 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
-import { ApiError, api } from "@/lib/client/api";
+import { api } from "@/lib/client/api";
 import { startQuiz } from "@/lib/client/quiz";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { cn } from "@/lib/cn";
 import { TYPE_LABEL, type AnswerEvaluation, type Question, type Quiz } from "@/lib/tutor/types";
 import { Steps } from "./chrome";
@@ -79,30 +81,19 @@ function ScoreRing({ score, max }: { score: number; max: number }) {
 
 export function QuizResults({ id }: { id: string }) {
   const router = useRouter();
-  const [data, setData] = useState<ResultsView | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { state } = useLoad(id, () => api<ResultsView>(`/api/attempts/${id}/results`), "Couldn't load these results.");
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
-  const [retaking, setRetaking] = useState(false);
+  const retaking = useAction<"retake">();
 
-  useEffect(() => {
-    api<ResultsView>(`/api/attempts/${id}/results`)
-      .then(setData)
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Couldn't load these results."));
-  }, [id]);
+  const retake = () =>
+    state.status === "ready" &&
+    retaking.run("retake", async () => {
+      router.push(`/tutor/quiz/${await startQuiz(state.data.quiz.id)}`);
+      return STAY;
+    });
 
-  async function retake() {
-    if (!data) return;
-    setRetaking(true);
-    try {
-      router.push(`/tutor/quiz/${await startQuiz(data.quiz.id)}`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't start a new attempt.");
-      setRetaking(false);
-    }
-  }
-
-  if (error && !data) return <Notice tone="bad" title="Results unavailable" action={<LinkButton variant="secondary" size="sm" href="/tutor">Teacher view</LinkButton>}>{error}</Notice>;
-  if (!data)
+  if (state.status === "error") return <Notice tone="bad" title="Results unavailable" action={<LinkButton variant="secondary" size="sm" href="/tutor">Teacher view</LinkButton>}>{state.error}</Notice>;
+  if (state.status === "loading")
     return (
       <div className="space-y-4">
         <Skeleton className="mx-auto size-40 rounded-full" />
@@ -110,6 +101,7 @@ export function QuizResults({ id }: { id: string }) {
       </div>
     );
 
+  const data = state.data;
   const { attempt, items } = data;
   const pct = attempt.maxScore ? attempt.totalScore / attempt.maxScore : 0;
   const headline = pct >= 0.9 ? "Excellent work" : pct >= 0.6 ? "Good work" : pct >= 0.3 ? "Good effort — a few to look at together" : "Let's look at these together";
@@ -120,6 +112,7 @@ export function QuizResults({ id }: { id: string }) {
   return (
     <div className="space-y-8">
       <Steps current="Results" />
+      {retaking.failure && <Notice tone="bad">{errorText(retaking.failure.error, "Couldn't start a new attempt.")}</Notice>}
       <section className="flex flex-col items-center gap-6 rounded-3xl border border-line bg-surface p-8 text-center shadow-soft sm:flex-row sm:text-left">
         <ScoreRing score={attempt.totalScore} max={attempt.maxScore} />
         <div className="min-w-0 flex-1">
@@ -128,7 +121,7 @@ export function QuizResults({ id }: { id: string }) {
             {data.quiz.title} · {items.length} questions · {new Date(attempt.submittedAt).toLocaleString()}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2 sm:justify-start">
-            <Button onClick={retake} loading={retaking} icon={<ArrowCounterClockwise weight="bold" className="size-4" />}>
+            <Button onClick={retake} loading={retaking.busy === "retake"} icon={<ArrowCounterClockwise weight="bold" className="size-4" />}>
               Try again
             </Button>
             {items[0]?.question.sourceRefs[0]?.documentId.startsWith("lib-") && (

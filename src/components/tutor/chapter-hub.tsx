@@ -10,6 +10,8 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/spinner";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { api, ApiError, postStream } from "@/lib/client/api";
 import { startQuiz } from "@/lib/client/quiz";
 import { cn } from "@/lib/cn";
@@ -40,21 +42,18 @@ const progressKey = (id: string) => `alp-known:${id}`;
 
 /** One chapter, everything a student needs: summary, terms, flashcards, ask, quiz, read. */
 export function ChapterHub({ id }: { id: string }) {
-  const [doc, setDoc] = useState<SourceDocument | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("summary");
   const [lang, setLang] = useState<Lang>("book");
   const [known, setKnown] = useState<string[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
+  const { state } = useLoad(id, () => api<{ document: SourceDocument }>(`/api/documents/${id}`), "Couldn't open this chapter.");
+  const doc = state.status === "ready" ? state.data.document : null;
 
   useEffect(() => {
-    api<{ document: SourceDocument }>(`/api/documents/${id}`).then(
-      (r) => {
-        setDoc(r.document);
-        rememberChapter({ id, title: r.document.chapters[0]?.title ?? r.document.title, sub: `Class ${r.document.grade} · ${r.document.subject}` });
-      },
-      (e) => setError(e instanceof ApiError ? e.message : "Couldn't open this chapter."),
-    );
+    if (doc) rememberChapter({ id, title: doc.chapters[0]?.title ?? doc.title, sub: `Class ${doc.grade} · ${doc.subject}` });
+  }, [id, doc]);
+
+  useEffect(() => {
     try {
       setKnown(JSON.parse(localStorage.getItem(progressKey(id)) ?? "[]"));
     } catch {
@@ -84,10 +83,10 @@ export function ChapterHub({ id }: { id: string }) {
     [id],
   );
 
-  if (error)
+  if (state.status === "error")
     return (
       <Notice tone="bad" title="Chapter unavailable" action={<LinkButton href="/tutor" size="sm" variant="secondary">Choose a chapter</LinkButton>}>
-        {error}
+        {state.error}
       </Notice>
     );
   if (!doc)
@@ -172,9 +171,6 @@ function QuizPanel({ doc }: { doc: SourceDocument }) {
   const router = useRouter();
   const [count, setCount] = useState("8");
   const [difficulty, setDifficulty] = useState<Difficulty>("easy");
-  const [busy, setBusy] = useState<null | "take" | "paper">(null);
-  const [stage, setStage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [past, setPast] = useState<QuizRow[]>([]);
 
   useEffect(() => {
@@ -184,40 +180,45 @@ function QuizPanel({ doc }: { doc: SourceDocument }) {
     );
   }, [doc.id]);
 
-  async function make(goal: "take" | "paper", forceDemo = false) {
-    setBusy(goal);
-    setError(null);
-    setStage("Reading the chapter…");
-    try {
-      const last = await postStream(
-        "/api/quizzes/generate",
-        {
-          documentId: doc.id,
-          grade: doc.grade,
-          subject: doc.subject,
-          scope: { chapter: null, pageFrom: null, pageTo: null },
-          questionCount: Number(count),
-          difficulty,
-          questionTypes: ["mcq", "fill_blank"],
-          learningObjective: "",
-          forceDemo,
-        },
-        (e) => {
-          if (e.stage === "generating") setStage("Writing questions…");
-          if (e.stage === "validating") setStage("Checking answers against the chapter…");
-        },
-      );
+  const action = useAction();
+  const busy = action.busy;
+  const stage = action.detail ?? "Reading the chapter…";
+
+  const make = (goal: "take" | "paper") =>
+    action.run(goal, async (setStage) => {
+      const generate = (forceDemo: boolean) =>
+        postStream(
+          "/api/quizzes/generate",
+          {
+            documentId: doc.id,
+            grade: doc.grade,
+            subject: doc.subject,
+            scope: { chapter: null, pageFrom: null, pageTo: null },
+            questionCount: Number(count),
+            difficulty,
+            questionTypes: ["mcq", "fill_blank"],
+            learningObjective: "",
+            forceDemo,
+          },
+          (e) => {
+            if (e.stage === "generating") setStage("Writing questions…");
+            if (e.stage === "validating") setStage("Checking answers against the chapter…");
+          },
+        );
+      let last = await generate(false);
       // The AI provider is busy: fall back to the built-in question writer so the student isn't stuck.
-      if (last.stage !== "done" && last.canUseDemo && !forceDemo) return make(goal, true);
+      if (last.stage !== "done" && last.canUseDemo) last = await generate(true);
       if (last.stage !== "done") throw new ApiError(last.message ?? "Couldn't make the quiz.", 0);
       const quizId = last.quizId as string;
       router.push(goal === "paper" ? `/tutor/paper/${quizId}` : `/tutor/quiz/${await startQuiz(quizId)}`);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't make the quiz.");
-      setBusy(null);
-      setStage(null);
-    }
-  }
+      return STAY;
+    });
+
+  const retake = (quizId: string) =>
+    action.run(`retake:${quizId}`, async () => {
+      router.push(`/tutor/quiz/${await startQuiz(quizId)}`);
+      return STAY;
+    });
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
@@ -241,8 +242,8 @@ function QuizPanel({ doc }: { doc: SourceDocument }) {
             Printable practice paper
           </Button>
         </div>
-        {busy && stage && <p className="mt-3 text-sm font-semibold text-accent-ink" role="status">{stage}</p>}
-        {error && <Notice tone="bad" className="mt-3">{error}</Notice>}
+        {(busy === "take" || busy === "paper") && <p className="mt-3 text-sm font-semibold text-accent-ink" role="status">{stage}</p>}
+        {action.failure && <Notice tone="bad" className="mt-3">{errorText(action.failure.error, "Couldn't make the quiz.")}</Notice>}
       </div>
 
       {past.length > 0 && (
@@ -267,7 +268,9 @@ function QuizPanel({ doc }: { doc: SourceDocument }) {
                     size="sm"
                     variant="secondary"
                     icon={<ListChecks className="size-4" />}
-                    onClick={async () => router.push(`/tutor/quiz/${await startQuiz(q.id)}`)}
+                    onClick={() => retake(q.id)}
+                    loading={busy === `retake:${q.id}`}
+                    disabled={!!busy}
                   >
                     Retake
                   </Button>
@@ -284,22 +287,23 @@ function QuizPanel({ doc }: { doc: SourceDocument }) {
 /* ------------------------------------------------------------------- read */
 
 function ReadPanel({ doc }: { doc: SourceDocument }) {
-  const [text, setText] = useState<string | null>(null);
-  useEffect(() => {
-    const page = doc.chapters[0]?.pageStart ?? 1;
-    api<{ page: { text: string } }>(`/api/documents/${doc.id}?page=${page}`).then(
-      (r) => setText(r.page.text),
-      () => setText(""),
+  const page = doc.chapters[0]?.pageStart ?? 1;
+  const { state, reload } = useLoad(doc.id, () => api<{ page: { text: string } }>(`/api/documents/${doc.id}?page=${page}`), "The text couldn't be loaded.");
+  if (state.status === "loading") return <Skeleton className="h-64 rounded-2xl" />;
+  if (state.status === "error")
+    return (
+      <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={reload}>Try again</Button>}>
+        {state.error}
+      </Notice>
     );
-  }, [doc]);
-  if (text === null) return <Skeleton className="h-64 rounded-2xl" />;
+  const text = state.data.page.text;
   return (
     <article className="mx-auto max-w-3xl rounded-2xl border border-line bg-surface p-5 shadow-soft sm:p-8">
       <div className="mb-4 flex items-center justify-between gap-3">
         <h3 className="font-display text-lg font-semibold">Chapter text</h3>
         <ListenButton text={text.slice(0, 6000)} />
       </div>
-      <div className="space-y-3 leading-relaxed whitespace-pre-line">{text || "The text couldn't be loaded."}</div>
+      <div className="space-y-3 leading-relaxed whitespace-pre-line">{text}</div>
       
     </article>
   );

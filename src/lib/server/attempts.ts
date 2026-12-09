@@ -10,6 +10,8 @@ import { quizStartProblems } from "@/lib/tutor/validate";
 import { getAttempt, getChunks, getQuiz, saveAttempt, saveQuiz } from "@/lib/store/repo";
 import { HttpError } from "./http";
 import { getOrImportDocument } from "./library";
+import { withLock, withQuizLock } from "./lock";
+import { LIMIT_MESSAGE, type MayUseAi } from "./usage";
 
 /** Removes everything a student must not see before submitting: keys, rubrics, evidence. */
 export function toStudentQuestion(q: Question, order?: string[]): StudentQuestion {
@@ -29,16 +31,24 @@ export function toStudentQuestion(q: Question, order?: string[]): StudentQuestio
   };
 }
 
+const questionsOf = (quiz: Quiz, attempt: Attempt) => attempt.questions ?? quiz.questions;
+
 function studentView(quiz: Quiz, attempt: Attempt) {
+  const questions = questionsOf(quiz, attempt);
   return {
     attempt: { id: attempt.id, quizId: quiz.id, startedAt: attempt.startedAt, submittedAt: attempt.submittedAt },
-    quiz: { id: quiz.id, title: quiz.title, grade: quiz.grade, subject: quiz.subject, count: quiz.questions.length },
-    questions: quiz.questions.map((q) => toStudentQuestion(q, attempt.optionOrder[q.id])),
+    quiz: { id: quiz.id, title: quiz.title, grade: quiz.grade, subject: quiz.subject, count: questions.length },
+    questions: questions.map((q) => toStudentQuestion(q, attempt.optionOrder[q.id])),
   };
 }
 
 /** POST /api/quizzes/:id/attempts */
-export async function startAttempt(quizId: string) {
+export async function startAttempt(quizId: string, ownerId?: string) {
+  const { quiz, attempt } = await withQuizLock(quizId, () => createAttempt(quizId, ownerId));
+  return studentView(quiz, attempt);
+}
+
+async function createAttempt(quizId: string, ownerId?: string) {
   const quiz = await getQuiz(quizId);
   if (!quiz) throw new HttpError(404, "Quiz not found. It may have been deleted, or temporary storage was cleared.");
   const problems = quizStartProblems(quiz.questions);
@@ -50,9 +60,11 @@ export async function startAttempt(quizId: string) {
     if (q.options) optionOrder[q.id] = q.options.map((o) => o.id).sort((a, b) => hash(id + a) - hash(id + b));
   const attempt: Attempt = {
     id,
+    ownerId,
     quizId,
     startedAt: new Date().toISOString(),
     submittedAt: null,
+    questions: quiz.questions,
     optionOrder,
     answers: {},
     totalScore: 0,
@@ -61,7 +73,7 @@ export async function startAttempt(quizId: string) {
     evaluations: [],
   };
   await saveAttempt(attempt);
-  return studentView(quiz, attempt);
+  return { quiz, attempt };
 }
 
 /** GET /api/attempts/:id — resume an in-progress attempt (student view only). */
@@ -84,11 +96,12 @@ async function evidenceFor(q: Question): Promise<string> {
   return [...new Set(parts)].join("\n---\n").slice(0, 3500);
 }
 
-async function evaluateOpen(q: Question, answer: AnswerInput | undefined): Promise<Omit<AnswerEvaluation, "id" | "attemptId">> {
+async function evaluateOpen(q: Question, answer: AnswerInput | undefined, allowed: boolean): Promise<Omit<AnswerEvaluation, "id" | "attemptId">> {
   const text = answer?.text?.trim() ?? "";
   const llm = getAiConfig().llm;
   if (!text || !llm) return demoEvaluate(q, answer);
   try {
+    if (!allowed) throw new AiError("rate_limit", LIMIT_MESSAGE);
     return await evaluateAnswer(llm, q, text, await evidenceFor(q));
   } catch (err) {
     console.warn("[attempts] evaluation failed", err);
@@ -126,21 +139,31 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
 }
 
 /** POST /api/attempts/:id/submit — idempotent: resubmitting returns the stored result. */
-export async function submitAttempt(attemptId: string, answers: Record<string, AnswerInput>) {
+export async function submitAttempt(attemptId: string, answers: Record<string, AnswerInput>, mayUseAi?: MayUseAi) {
+  return withLock(`attempt:${attemptId}`, "Your answers are already being checked. Wait a moment, then open the results.", () =>
+    scoreAttempt(attemptId, answers, mayUseAi),
+  );
+}
+
+async function scoreAttempt(attemptId: string, answers: Record<string, AnswerInput>, mayUseAi?: MayUseAi) {
   const attempt = await getAttempt(attemptId);
   if (!attempt) throw new HttpError(404, "This quiz attempt was not found.");
   if (attempt.submittedAt) return getResults(attemptId);
   const quiz = await getQuiz(attempt.quizId);
   if (!quiz) throw new HttpError(404, "The quiz for this attempt no longer exists.");
 
-  const evaluations = await pool(quiz.questions, 3, async (q) => {
+  const questions = questionsOf(quiz, attempt);
+  const needsModel = !!getAiConfig().llm && questions.some((q) => q.type !== "mcq" && q.type !== "fill_blank" && answers[q.id]?.text?.trim());
+  const allowed = !needsModel || !mayUseAi || (await mayUseAi());
+
+  const evaluations = await pool(questions, 3, async (q) => {
     const a = answers[q.id];
     const e =
       q.type === "mcq"
         ? scoreMcq(q, a?.optionId && q.options?.some((o) => o.id === a.optionId) ? a : undefined)
         : q.type === "fill_blank"
           ? scoreFillBlank(q, a)
-          : await evaluateOpen(q, a);
+          : await evaluateOpen(q, a, allowed);
     return { ...e, id: randomUUID(), attemptId } satisfies AnswerEvaluation;
   });
   const done: Attempt = {
@@ -168,7 +191,7 @@ function resultsView(quiz: Quiz, attempt: Attempt) {
       evaluationStatus: attempt.evaluationStatus,
     },
     quiz: { id: quiz.id, title: quiz.title, grade: quiz.grade, subject: quiz.subject, generator: quiz.generator },
-    items: quiz.questions.map((question) => ({
+    items: questionsOf(quiz, attempt).map((question) => ({
       question,
       evaluation: attempt.evaluations.find((e) => e.questionId === question.id) ?? null,
     })),

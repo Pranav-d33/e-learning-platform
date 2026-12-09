@@ -9,7 +9,7 @@ A working prototype with two learning modules behind one entry point:
 
 **New:** a chapter-first study hub (`/tutor` → *Study a chapter*) over the Maharashtra Board + NCERT library — see [DEMO.md](DEMO.md).
 
-No accounts. Works fully **without an API key** in a clearly labelled demo mode; add a key to switch question
+The tutor needs a sign-in ([setup](#accounts-and-database)). Works fully **without an API key** in a clearly labelled demo mode; add a key to switch question
 writing and open-answer grading to a live model.
 
 > The earlier static design mockup is preserved unchanged in `../opendesign/`. This app replaces it with a real
@@ -40,14 +40,37 @@ npm run dev
 The provider is detected from the key prefix (or set `LLM_PROVIDER`). The header badge shows **Demo mode** or
 **Live · model-name**; `GET /api/status` reports the same in JSON.
 
+## Accounts and database
+
+The tutor needs a Firebase project (the early-learning pages don't).
+
+1. In the [Firebase console](https://console.firebase.google.com) create a project, then enable **Authentication** (Google and Email/Password) and **Firestore**.
+2. Add a Web app and copy its config into the `NEXT_PUBLIC_FIREBASE_*` variables.
+3. Project settings → Service accounts → generate a key; put the JSON on one line in `FIREBASE_SERVICE_ACCOUNT`.
+4. List teacher emails in `TEACHER_EMAILS`. Teachers must verify their email; everyone else is a student.
+5. Add your site's domain under Authentication → Settings → Authorized domains, and deploy `firestore.rules`.
+6. Let Firestore delete expired usage counters, so they don't pile up (needs the Blaze plan, i.e. billing enabled):
+   `gcloud firestore fields ttls update expireAt --collection-group=counters --enable-ttl --project <your-project>`
+
+Teachers upload sources, build quizzes and share them with **Copy student link**. Only a quiz's owner sees its answer key.
+
+To run locally without a real project (needs Java 21+):
+
+```bash
+npm run dev:emulators
+```
+
+For a local teacher account, put `TEACHER_EMAILS=you@example.com` in `.env.local`, create that account, then open the
+verification link the emulator prints in the terminal and sign in again. Emulator data is cleared when it stops.
+
 ## Scripts
 
 | Command | What it does |
 | --- | --- |
 | `npm run dev` / `build` / `start` | Next.js dev server / production build / production server |
 | `npm run lint` · `npm run typecheck` | ESLint · TypeScript |
-| `npm test` | Vitest unit + API tests (73) — PDF extraction, chunking, retrieval, grounding validation, scoring, tracing geometry, lesson data, route handlers, live-mode adapter with a mocked provider |
-| `npm run test:e2e` | Playwright end-to-end tests (18, desktop + phone) against a production build in forced demo mode. Uses the installed Chrome (`channel: "chrome"`); run `npx playwright install chromium` and remove `channel` to use bundled Chromium |
+| `npm test` | Vitest unit + API tests — state transitions and concurrent writes, PDF extraction, chunking, retrieval, grounding validation, scoring, tracing geometry, lesson data, route handlers, live-mode adapter with a mocked provider |
+| `npm run test:e2e` | Playwright end-to-end tests (desktop + phone, needs Java 21+) against a production build in forced demo mode. Uses the installed Chrome (`channel: "chrome"`); run `npx playwright install chromium` and remove `channel` to use bundled Chromium |
 | `npm run assets:audio` | Regenerates the bundled voice clips (needs Python `edge-tts` + network) |
 | `npm run assets:glyphs` | Rebuilds Hindi letter outlines from the Baloo 2 font |
 | `npm run assets:pictures` | Downloads the picture SVGs (Noto Emoji) |
@@ -59,7 +82,7 @@ All generated assets are committed, so none of the `assets:*` scripts are needed
 
 ## Environment variables
 
-Everything is optional. Keys are read only on the server (`import "server-only"`) and never reach the browser.
+Everything except the Firebase settings is optional. Keys are read only on the server (`import "server-only"`) and never reach the browser.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -71,13 +94,16 @@ Everything is optional. Keys are read only on the server (`import "server-only"`
 | `GROUNDING_JUDGE` | Second-stage AI evidence check on answer keys | `true` in live mode |
 | `LLM_TIMEOUT_MS` | Per-request timeout | `90000` |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | Embeddings for hybrid retrieval. Automatic with a Gemini or OpenAI key; Groq/OpenRouter have no embeddings API, so pair them with a Gemini key here or run BM25-only | auto / none |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | Durable storage for uploads, quizzes and attempts | unset → local files |
+| `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT`, `TEACHER_EMAILS` | Sign-in and Firestore ([setup](#accounts-and-database)) | without a project: local files, no sign-in possible |
 | `DATA_DIR` | Local storage folder | `.data` (or `/tmp/alp-data` on Vercel) |
 | `MAX_UPLOAD_MB` / `MAX_PDF_PAGES` | Upload limits (enforced in UI and API) | `15` / `250` (capped at 4.5 MB on Vercel — see below) |
+| `AI_DAILY_LIMIT_STUDENT` / `AI_DAILY_LIMIT_TEACHER` / `AI_DAILY_LIMIT_TOTAL` | Daily AI actions per account and for everyone together (resets 00:00 UTC) | `30` / `200` / `1000` |
+| `ERROR_WEBHOOK_URL` | Slack or Discord webhook for server-error alerts (error type and first line only) | unset → server logs only |
+| `NEXT_PUBLIC_PRIVACY_CONTACT` | Contact address shown on `/privacy` | unset → "the person who runs this site" |
 | `DEMO_MODE` | Force deterministic demo behaviour even with a key | `false` |
 | `PUBLIC_APP_URL` | Sent as `HTTP-Referer` to OpenRouter | `http://localhost:3000` |
 
-The PRD's `DATABASE_URL` / `OBJECT_STORAGE_*` are not used: persistence is Upstash Redis (REST, serverless-safe), and
+The PRD's `DATABASE_URL` / `OBJECT_STORAGE_*` are not used: persistence is Firebase Firestore, and
 PDFs are not stored after extraction — only their page text and chunks.
 
 ---
@@ -145,7 +171,7 @@ src/app/                    routes (App Router) + API route handlers under src/a
 src/lib/tutor/              pure logic: types, schemas, pdf, chunk, retrieve, validate, score, demo bank
 src/lib/ai/                 provider config, OpenAI-compatible client, generate / evaluate / judge / embed tasks
 src/lib/server/             services: ingest, generate, attempts, review, http helpers
-src/lib/store/              KV (file · Upstash · memory) + repositories
+src/lib/store/              KV (file · Firestore · memory) + repositories
 src/lib/early/              lessons, strokes, glyph outlines, geometry & scoring, audio engine, progress
 src/components/             UI (tutor/, early/, ui/)
 tests/                      Vitest unit + API tests; tests/e2e Playwright specs
@@ -160,34 +186,34 @@ scripts/                    asset generators
 `POST /api/quizzes/:id/attempts` · `GET /api/attempts/:id` · `POST /api/attempts/:id/submit` ·
 `GET /api/attempts/:id/results` · `GET /api/early/lessons?language=en|hi` · `GET /api/early/lessons/:language/:character` ·
 `GET /api/status`. All inputs are validated with Zod; errors are `{ error: { message } }` without stack traces.
-Uploads, generation and submissions are rate-limited per IP (best effort, per instance).
+Expensive actions are limited per signed-in user per minute (counted in Firestore, so every instance agrees), every signed-in route has a generous per-user flood limit, and sign-in is limited per IP address.
 
 ---
 
 ## Deployment (Vercel)
 
 1. Push this folder to a Git repository and import it in Vercel (framework: Next.js, no build settings needed).
-2. Optional env vars in *Project → Settings → Environment Variables*: `LLM_API_KEY` (and `LLM_MODEL`), and for
-   durable data add **Upstash Redis** from the Vercel Marketplace (it injects `KV_REST_API_URL` / `KV_REST_API_TOKEN`).
+2. In *Project → Settings → Environment Variables* add the Firebase variables and `TEACHER_EMAILS`
+   ([Accounts and database](#accounts-and-database)), plus optionally `LLM_API_KEY` and `LLM_MODEL`.
 3. Deploy. Or from the CLI: `vercel` (preview) / `vercel --prod`.
 
 Platform notes:
 
 * **Upload size**: Vercel functions reject request bodies over **4.5 MB**, so the effective limit there is
   4.5 MB (the UI shows it). Larger books: upload a chapter, or self-host.
-* **Persistence**: without Upstash, uploads/quizzes live in the instance's `/tmp` and can disappear — the UI shows a
-  "temporary" notice. The demo reader and all Early Learning content are built in and always available.
+* **Persistence**: Firestore. The demo reader and all Early Learning content are built in.
+* **Region**: `vercel.json` runs functions in Mumbai (`bom1`), next to the database. Change both together.
 * **Timeouts**: generation and grading routes set `maxDuration` (60–120 s).
 
 ---
 
 ## Testing
 
-* `npm test` — 73 Vitest tests (unit + route-handler/API) including: answer keys never sent before submission;
+* `npm test` — Vitest tests (unit + route-handler/API) including: answer keys never sent before submission;
   demo mode with no key; invalid model JSON → one retry → safe failure; provider auth errors hidden; unsupported
   citations rejected; MCQ determinism; fill-blank normalisation; rubric scoring clamped and flagged; scanned and
   oversized PDFs; coordinate normalisation and coverage tiers (empty / partial / full / scribble).
-* `npm run test:e2e` — 18 Playwright tests: full teacher → student → results flow, upload + preview + scanned
+* `npm run test:e2e` (needs Java 21+ for the Firebase emulators) — Playwright tests: sign-in and roles, full teacher → student → results flow, upload + preview + scanned
   error, setup validation, lesson audio/navigation, tracing (empty, partial with stroke hint, full, undo, guide
   toggle, show me), Hindi lesson, progress reset, no horizontal scroll at phone width, canvas-only scroll blocking.
 
@@ -218,7 +244,7 @@ Platform notes:
 
 **Implemented**: everything in the PRD's M1–M5 milestones, plus provider-agnostic live AI (Gemini, Groq,
 OpenRouter, OpenAI, any OpenAI-compatible endpoint), hybrid retrieval, an optional AI grounding judge, question
-regeneration, Upstash persistence, NDJSON progress streaming, and the automated test suites above.
+regeneration, Firestore persistence, NDJSON progress streaming, and the automated test suites above.
 
 **Deferred / limitations** — please read before relying on the prototype:
 

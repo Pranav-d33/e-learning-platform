@@ -16,6 +16,8 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -70,10 +72,6 @@ function Section({ n, title, children }: { n: number; title: string; children: R
 export function QuizSetup() {
   const router = useRouter();
   const search = useSearchParams();
-  const [docs, setDocs] = useState<SourceDocument[] | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
   const [documentId, setDocumentId] = useState(search.get("doc") ?? "demo-reader");
   const [grade, setGrade] = useState(1);
   const [subject, setSubject] = useState("English");
@@ -86,28 +84,40 @@ export function QuizSetup() {
   const [types, setTypes] = useState<QuestionType[]>([...QUESTION_TYPES]);
   const [objective, setObjective] = useState("");
 
-  const [running, setRunning] = useState(false);
-  const [stage, setStage] = useState<string | null>(null);
-  const [detail, setDetail] = useState<string | null>(null);
-  const [error, setError] = useState<{ message: string; canUseDemo?: boolean; warnings?: string[] } | null>(null);
+  const [progress, setProgress] = useState<{ stage: string; detail?: string }>({ stage: "retrieving" });
+  const generation = useAction<"generate">();
+  const running = !!generation.busy;
+  const stage = running ? progress.stage : null;
+  const detail = progress.detail;
+  const failed = generation.failure?.error;
+  const error =
+    failed instanceof ApiError
+      ? { message: failed.message, canUseDemo: !!failed.details.canUseDemo, warnings: failed.details.warnings as string[] | undefined }
+      : failed
+        ? { message: "Generation failed.", canUseDemo: false, warnings: undefined }
+        : null;
   const [touched, setTouched] = useState(false);
 
+  const { state } = useLoad(
+    "setup",
+    () => Promise.all([api<{ documents: SourceDocument[] }>("/api/documents"), api<Status>("/api/status")]),
+    "Couldn't load your sources.",
+  );
+  const loaded = state.status === "ready" ? state.data : null;
+  const docs = useMemo(() => loaded?.[0].documents.filter((x) => x.status === "ready") ?? null, [loaded]);
+  const status = loaded?.[1] ?? null;
+
+  // Once the list arrives, start from the requested document and copy its class and subject.
   useEffect(() => {
-    Promise.all([api<{ documents: SourceDocument[] }>("/api/documents"), api<Status>("/api/status")])
-      .then(([d, s]) => {
-        const ready = d.documents.filter((x) => x.status === "ready");
-        setDocs(ready);
-        setStatus(s);
-        const chosen = ready.find((x) => x.id === documentId) ?? ready[0];
-        if (chosen) {
-          setDocumentId(chosen.id);
-          setGrade(chosen.grade);
-          setSubject(chosen.subject);
-        }
-      })
-      .catch((err) => setLoadError(err instanceof ApiError ? err.message : "Couldn't load your sources."));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once; documentId is only the initial pick
-  }, []);
+    const chosen = docs?.find((x) => x.id === documentId) ?? docs?.[0];
+    if (!chosen) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- one-off form defaults from loaded data */
+    setDocumentId(chosen.id);
+    setGrade(chosen.grade);
+    setSubject(chosen.subject);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- documentId is only the initial pick
+  }, [docs]);
 
   const doc = docs?.find((d) => d.id === documentId) ?? null;
   const plan = useMemo(() => planTypeCounts(types, count), [types, count]);
@@ -133,11 +143,8 @@ export function QuizSetup() {
   async function generate(forceDemo = false) {
     setTouched(true);
     if (Object.keys(problems).length || !doc) return;
-    setRunning(true);
-    setError(null);
-    setStage("retrieving");
-    setDetail(null);
-    try {
+    await generation.run("generate", async () => {
+      setProgress({ stage: "retrieving" });
       const last = await postStream(
         "/api/quizzes/generate",
         {
@@ -157,30 +164,23 @@ export function QuizSetup() {
         },
         (e: StreamEvent) => {
           if (e.stage === "generating") {
-            setStage("generating");
             const pages = (e.pages as number[]) ?? [];
-            setDetail(
+            setProgress({ stage: "generating", detail:
               `${e.sources} passage${e.sources === 1 ? "" : "s"} from ${pages.length > 1 ? `pages ${pages[0]}–${pages.at(-1)}` : `page ${pages[0]}`} · ${e.retrieval === "hybrid" ? "hybrid retrieval" : "BM25"} · ${e.mode === "live" ? "live model" : "demo generator"}`,
-            );
+            });
           }
-          if (e.stage === "validating") setStage("validating");
-          if (e.stage === "judging") setDetail(`AI evidence check on ${e.count} questions`);
+          if (e.stage === "validating") setProgress((p) => ({ ...p, stage: "validating" }));
+          if (e.stage === "judging") setProgress((p) => ({ ...p, detail: `AI evidence check on ${e.count} questions` }));
         },
       );
-      if (last.stage === "done") {
-        setStage("done");
-        router.push(`/tutor/review/${last.quizId}`);
-        return;
-      }
-      setError({ message: last.message ?? "Generation failed.", canUseDemo: !!last.canUseDemo, warnings: last.warnings as string[] | undefined });
-    } catch (err) {
-      setError({ message: err instanceof ApiError ? err.message : "Generation failed." });
-    }
-    setRunning(false);
-    setStage(null);
+      if (last.stage !== "done") throw new ApiError(last.message ?? "Generation failed.", 0, last);
+      setProgress({ stage: "done" });
+      router.push(`/tutor/review/${last.quizId}`);
+      return STAY;
+    });
   }
 
-  if (loadError) return <Notice tone="bad" title="Couldn't load quiz setup">{loadError}</Notice>;
+  if (state.status === "error") return <Notice tone="bad" title="Couldn't load quiz setup">{state.error}</Notice>;
   if (!docs || !status)
     return (
       <div className="grid gap-6 lg:grid-cols-12">

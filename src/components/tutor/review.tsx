@@ -17,7 +17,8 @@ import {
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useUser } from "@/components/auth";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -25,6 +26,8 @@ import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/spinner";
 import { ApiError, api } from "@/lib/client/api";
 import { startQuiz } from "@/lib/client/quiz";
+import { errorText, useAction, useLoad } from "@/lib/client/hooks";
+import { STAY } from "@/lib/client/state";
 import { cn } from "@/lib/cn";
 import { TYPE_LABEL, type Question, type Quiz } from "@/lib/tutor/types";
 import { PageHeader, Steps } from "./chrome";
@@ -159,35 +162,22 @@ function QuestionCard({
   onQuiz: (r: QuizResponse) => void;
   onOpenSource: (t: DrawerTarget) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<"regen" | "delete" | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<"view" | "editing" | "confirmDelete">("view");
+  const editing = mode === "editing";
+  const action = useAction<"regen" | "delete">();
+  const url = `/api/quizzes/${quizId}/questions/${q.id}`;
 
-  async function act(kind: "regen" | "delete") {
-    setBusy(kind);
-    setError(null);
-    try {
-      const r =
-        kind === "regen"
-          ? await api<QuizResponse>(`/api/quizzes/${quizId}/questions/${q.id}/regenerate`, { method: "POST" })
-          : await api<QuizResponse>(`/api/quizzes/${quizId}/questions/${q.id}`, { method: "DELETE" });
-      setConfirmDelete(false);
+  const act = (kind: "regen" | "delete") =>
+    action.run(kind, async () => {
+      const r = await (kind === "regen" ? api<QuizResponse>(`${url}/regenerate`, { method: "POST" }) : api<QuizResponse>(url, { method: "DELETE" }));
+      setMode("view");
       onQuiz(r);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That didn't work. Try again.");
-      setBusy(null);
-    }
-  }
+    });
 
   async function save(patch: QuestionPatch) {
-    try {
-      const r = await api<QuizResponse>(`/api/quizzes/${quizId}/questions/${q.id}`, { method: "PATCH", json: patch });
-      setEditing(false);
-      onQuiz(r);
-    } catch (err) {
-      throw new Error(err instanceof ApiError ? err.message : "Couldn't save the edit.");
-    }
+    const r = await api<QuizResponse>(url, { method: "PATCH", json: patch });
+    setMode("view");
+    onQuiz(r);
   }
 
   return (
@@ -204,7 +194,7 @@ function QuestionCard({
       </header>
       <div className="px-5 pt-3 pb-5">
         {editing ? (
-          <QuestionEditor question={q} onSave={save} onCancel={() => setEditing(false)} />
+          <QuestionEditor question={q} onSave={save} onCancel={() => setMode("view")} />
         ) : (
           <>
             <p className="text-[1.05rem] leading-snug font-semibold">{q.questionText}</p>
@@ -235,29 +225,29 @@ function QuestionCard({
           <p className="mb-1.5 text-xs font-semibold text-ink-3">Evidence · {ORIGIN[q.origin]}</p>
           <Citations q={q} onOpen={onOpenSource} />
         </div>
-        {error && <Notice tone="bad" className="mt-3">{error}</Notice>}
+        {action.failure && <Notice tone="bad" className="mt-3">{errorText(action.failure.error, "That didn't work. Try again.")}</Notice>}
       </div>
       {!editing && (
         <footer className="flex flex-wrap gap-1.5 rounded-b-2xl border-t border-line bg-paper/50 px-4 py-2.5">
-          <Button variant="ghost" size="sm" onClick={() => setEditing(true)} icon={<PencilSimple className="size-4" />}>
+          <Button variant="ghost" size="sm" onClick={() => setMode("editing")} disabled={!!action.busy} icon={<PencilSimple className="size-4" />}>
             Edit
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => act("regen")} loading={busy === "regen"} icon={<ArrowsClockwise className="size-4" />}>
+          <Button variant="ghost" size="sm" onClick={() => act("regen")} loading={action.busy === "regen"} disabled={!!action.busy} icon={<ArrowsClockwise className="size-4" />}>
             Replace with a new one
           </Button>
-          <Button variant="ghost" size="sm" className="ml-auto text-bad hover:bg-bad-soft hover:text-bad" onClick={() => setConfirmDelete(true)} icon={<Trash className="size-4" />}>
+          <Button variant="ghost" size="sm" className="ml-auto text-bad hover:bg-bad-soft hover:text-bad" onClick={() => setMode("confirmDelete")} disabled={!!action.busy} icon={<Trash className="size-4" />}>
             Delete
           </Button>
         </footer>
       )}
       <Dialog
-        open={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
+        open={mode === "confirmDelete"}
+        onClose={() => setMode("view")}
         title={`Delete question ${n}?`}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setConfirmDelete(false)}>Keep it</Button>
-            <Button variant="danger" loading={busy === "delete"} onClick={() => act("delete")}>Delete question</Button>
+            <Button variant="secondary" onClick={() => setMode("view")}>Keep it</Button>
+            <Button variant="danger" loading={action.busy === "delete"} onClick={() => act("delete")}>Delete question</Button>
           </>
         }
       >
@@ -269,54 +259,48 @@ function QuestionCard({
 
 export function QuizReview({ id }: { id: string }) {
   const router = useRouter();
-  const [data, setData] = useState<QuizResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { state, put } = useLoad(id, () => api<QuizResponse>(`/api/quizzes/${id}`), "Couldn't load this quiz.");
   const [filter, setFilter] = useState<"all" | "review">("all");
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
-  const [confirmStart, setConfirmStart] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"start" | "discard" | null>(null);
   const [showAllWarnings, setShowAllWarnings] = useState(false);
+  const action = useAction<"start" | "discard">();
+  const user = useUser();
+  const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    api<QuizResponse>(`/api/quizzes/${id}`).then(setData, (err) =>
-      setError(err instanceof ApiError ? err.message : "Couldn't load this quiz."),
-    );
-  }, [id]);
+  const start = () =>
+    action.run("start", async () => {
+      try {
+        router.push(`/tutor/quiz/${await startQuiz(id)}`);
+        return STAY;
+      } catch (err) {
+        setDialog(null);
+        throw err;
+      }
+    });
 
-  async function start() {
-    setStarting(true);
-    setActionError(null);
-    try {
-      router.push(`/tutor/quiz/${await startQuiz(id)}`);
-    } catch (err) {
-      setActionError(err instanceof ApiError ? [err.message, ...((err.details.problems as string[]) ?? [])].join(" ") : "Couldn't start the quiz.");
-      setStarting(false);
-      setConfirmStart(false);
-    }
-  }
+  const discard = () =>
+    action.run("discard", async () => {
+      try {
+        await api(`/api/quizzes/${id}`, { method: "DELETE" });
+        router.push("/tutor");
+        return STAY;
+      } catch (err) {
+        setDialog(null);
+        throw err;
+      }
+    });
 
-  async function discard() {
-    setDiscarding(true);
-    try {
-      await api(`/api/quizzes/${id}`, { method: "DELETE" });
-      router.push("/tutor");
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Couldn't discard the quiz.");
-      setDiscarding(false);
-      setConfirmDiscard(false);
-    }
-  }
+  const problems = action.failure?.error instanceof ApiError ? (action.failure.error.details.problems as string[] | undefined) : undefined;
+  const actionError = action.failure && [errorText(action.failure.error, "That didn't work. Try again."), ...(problems ?? [])].join(" ");
 
-  if (error && !data)
+  if (state.status === "error")
     return (
       <Notice tone="bad" title="Quiz unavailable" action={<LinkButton variant="secondary" size="sm" href="/tutor">Workspace</LinkButton>}>
-        {error}
+        {state.error}
       </Notice>
     );
-  if (!data)
+  if (state.status === "loading")
     return (
       <div className="space-y-4">
         <Skeleton className="h-10 w-1/2" />
@@ -325,7 +309,7 @@ export function QuizReview({ id }: { id: string }) {
       </div>
     );
 
-  const { quiz, startProblems } = data;
+  const { quiz, startProblems } = state.data;
   const flagged = quiz.questions.filter((q) => q.groundingStatus === "needs_review");
   const shown = filter === "review" ? flagged : quiz.questions;
   const warnings = showAllWarnings ? quiz.warnings : quiz.warnings.slice(0, 3);
@@ -343,7 +327,7 @@ export function QuizReview({ id }: { id: string }) {
           </>
         }
         actions={
-          <Button variant="ghost" onClick={() => setConfirmDiscard(true)} icon={<Trash className="size-4" />}>
+          <Button variant="ghost" onClick={() => setDialog("discard")} icon={<Trash className="size-4" />}>
             Discard quiz
           </Button>
         }
@@ -397,7 +381,7 @@ export function QuizReview({ id }: { id: string }) {
               q={q}
               n={quiz.questions.indexOf(q) + 1}
               quizId={quiz.id}
-              onQuiz={(r) => setData(r)}
+              onQuiz={put}
               onOpenSource={setDrawer}
             />
           ))}
@@ -428,9 +412,22 @@ export function QuizReview({ id }: { id: string }) {
           <LinkButton variant="secondary" href={`/tutor/generate?doc=${quiz.documentIds[0]}`} icon={<SlidersHorizontal className="size-4" />}>
             Adjust setup
           </LinkButton>
+          {user.role === "teacher" && (
+            <Button
+              variant="secondary"
+              disabled={startProblems.length > 0 || quiz.questions.length === 0}
+              onClick={async () => {
+                const link = `${window.location.origin}/tutor/take/${quiz.id}`;
+                // Without clipboard permission, show the link to copy by hand.
+                await navigator.clipboard.writeText(link).then(() => setCopied(true), () => window.prompt("Copy this link", link));
+              }}
+            >
+              {copied ? "Link copied" : "Copy student link"}
+            </Button>
+          )}
           <Button
-            onClick={() => (flagged.length ? setConfirmStart(true) : start())}
-            loading={starting}
+            onClick={() => (flagged.length ? setDialog("start") : start())}
+            loading={action.busy === "start"}
             disabled={startProblems.length > 0 || quiz.questions.length === 0}
             icon={<Play weight="fill" className="size-4" />}
           >
@@ -440,15 +437,15 @@ export function QuizReview({ id }: { id: string }) {
       </div>
 
       <Dialog
-        open={confirmStart}
-        onClose={() => setConfirmStart(false)}
+        open={dialog === "start"}
+        onClose={() => setDialog(null)}
         title={`${flagged.length} question${flagged.length === 1 ? " is" : "s are"} still flagged`}
         footer={
           <>
-            <Button variant="secondary" onClick={() => { setConfirmStart(false); setFilter("review"); }}>
+            <Button variant="secondary" onClick={() => { setDialog(null); setFilter("review"); }}>
               Check them first
             </Button>
-            <Button onClick={start} loading={starting}>Start anyway</Button>
+            <Button onClick={start} loading={action.busy === "start"}>Start anyway</Button>
           </>
         }
       >
@@ -456,13 +453,13 @@ export function QuizReview({ id }: { id: string }) {
         delete them — or start now and review the results afterwards.
       </Dialog>
       <Dialog
-        open={confirmDiscard}
-        onClose={() => setConfirmDiscard(false)}
+        open={dialog === "discard"}
+        onClose={() => setDialog(null)}
         title="Discard this quiz?"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setConfirmDiscard(false)}>Keep it</Button>
-            <Button variant="danger" loading={discarding} onClick={discard}>Discard quiz</Button>
+            <Button variant="secondary" onClick={() => setDialog(null)}>Keep it</Button>
+            <Button variant="danger" loading={action.busy === "discard"} onClick={discard}>Discard quiz</Button>
           </>
         }
       >

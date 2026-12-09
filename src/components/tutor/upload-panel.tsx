@@ -1,18 +1,16 @@
 "use client";
 
 import { CheckCircle, FilePdf, UploadSimple, X } from "@phosphor-icons/react";
-import { useRef, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError, uploadWithProgress, type StreamEvent } from "@/lib/client/api";
 import { cn } from "@/lib/cn";
-import type { SourceDocument } from "@/lib/tutor/types";
+import { uploadFlow, type UploadedDocument, type UploadPhase } from "@/lib/tutor/upload-flow";
 
-type Phase = "idle" | "uploading" | "extracting" | "indexing" | "embedding" | "done" | "error";
-
-const ORDER: Phase[] = ["uploading", "extracting", "indexing", "done"];
+const ORDER: UploadPhase[] = ["uploading", "extracting", "indexing"];
 
 export function UploadPanel({
   maxMb,
@@ -25,35 +23,24 @@ export function UploadPanel({
   onChanged: (highlightId?: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [grade, setGrade] = useState("1");
   const [subject, setSubject] = useState("English");
   const [drag, setDrag] = useState(false);
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [uploadPct, setUploadPct] = useState(0);
-  const [detail, setDetail] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<(SourceDocument & { warnings?: string[] }) | null>(null);
-
-  const busy = phase !== "idle" && phase !== "done" && phase !== "error";
+  const [state, send] = useReducer(uploadFlow, { step: "empty" });
+  const busy = state.step === "working";
+  const file = state.step === "selected" ? state.file : null;
 
   function choose(f: File | undefined | null) {
-    setError(null);
-    setResult(null);
-    setPhase("idle");
     if (!f) return;
-    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
-      setFile(null);
-      setError(`“${f.name}” isn't a PDF. Only searchable PDF files are accepted.`);
-      return;
-    }
-    if (f.size > maxMb * 1024 * 1024) {
-      setFile(null);
-      setError(`“${f.name}” is ${(f.size / 1024 / 1024).toFixed(1)} MB — the limit is ${maxMb} MB. Upload a single chapter or compress the PDF.`);
-      return;
-    }
-    setFile(f);
+    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf")
+      return send({ type: "reject", error: `“${f.name}” isn't a PDF. Only searchable PDF files are accepted.` });
+    if (f.size > maxMb * 1024 * 1024)
+      return send({
+        type: "reject",
+        error: `“${f.name}” is ${(f.size / 1024 / 1024).toFixed(1)} MB — the limit is ${maxMb} MB. Upload a single chapter or compress the PDF.`,
+      });
+    send({ type: "choose", file: f });
     setTitle(f.name.replace(/\.pdf$/i, "").replace(/[-_]+/g, " "));
   }
 
@@ -64,45 +51,35 @@ export function UploadPanel({
     form.append("title", title);
     form.append("grade", grade);
     form.append("subject", subject);
-    setPhase("uploading");
-    setUploadPct(0);
-    setError(null);
-    setDetail(null);
+    send({ type: "start" });
     try {
       const last = await uploadWithProgress("/api/documents", form, {
-        onUpload: (f) => setUploadPct(Math.round(f * 100)),
+        onUpload: (f) => send({ type: "percent", percent: Math.round(f * 100) }),
         onEvent: (e: StreamEvent) => {
-          if (e.stage === "extracting") setPhase("extracting");
-          if (e.stage === "indexing") {
-            setPhase("indexing");
-            setDetail(`${e.pages} pages → ${e.chunks} chunks${e.lowTextPages ? ` · ${e.lowTextPages} page(s) with little text` : ""}`);
-          }
-          if (e.stage === "embedding") {
-            setPhase("embedding");
-            setDetail(`Embedding ${e.done} / ${e.total} chunks`);
-          }
+          if (e.stage === "extracting") send({ type: "progress", phase: "extracting" });
+          if (e.stage === "indexing")
+            send({
+              type: "progress",
+              phase: "indexing",
+              detail: `${e.pages} pages → ${e.chunks} chunks${e.lowTextPages ? ` · ${e.lowTextPages} page(s) with little text` : ""}`,
+            });
+          if (e.stage === "embedding") send({ type: "progress", phase: "embedding", detail: `Embedding ${e.done} / ${e.total} chunks` });
         },
       });
       if (last.stage === "done") {
-        const doc = last.document as SourceDocument & { warnings?: string[] };
-        setPhase("done");
-        setResult(doc);
-        setFile(null);
-        onChanged(doc.id);
+        const document = last.document as UploadedDocument;
+        send({ type: "done", document });
+        onChanged(document.id);
       } else {
-        setPhase("error");
-        setFile(null); // let the teacher pick another file straight away
-        setError(last.message ?? "Processing failed.");
+        send({ type: "failed", error: last.message ?? "Processing failed." });
         if (last.documentId) onChanged();
       }
     } catch (err) {
-      setPhase("error");
-      setFile(null);
-      setError(err instanceof ApiError ? err.message : "Upload failed. Please try again.");
+      send({ type: "failed", error: err instanceof ApiError ? err.message : "Upload failed. Please try again." });
     }
   }
 
-  const stepIndex = phase === "embedding" ? 2 : ORDER.indexOf(phase);
+  const stepIndex = !busy ? -1 : state.phase === "embedding" ? 2 : ORDER.indexOf(state.phase);
 
   return (
     <section aria-labelledby="upload-heading" className="rounded-[1.4rem] border border-line bg-surface p-5 shadow-soft sm:p-6">
@@ -162,7 +139,7 @@ export function UploadPanel({
             </div>
             <button
               type="button"
-              onClick={() => setFile(null)}
+              onClick={() => send({ type: "remove" })}
               className="grid size-8 place-items-center rounded-lg text-ink-2 hover:bg-paper-2"
               aria-label="Remove file"
             >
@@ -195,28 +172,28 @@ export function UploadPanel({
       {busy && (
         <ol className="mt-5 space-y-3" aria-live="polite">
           {[
-            { label: "Uploading", sub: `${uploadPct}%` },
+            { label: "Uploading", sub: `${state.percent}%` },
             { label: "Extracting text", sub: "Reading the PDF text layer page by page" },
-            { label: phase === "embedding" ? "Embedding chunks" : "Chunking & indexing", sub: detail ?? "Splitting into page-tagged chunks" },
+            { label: state.phase === "embedding" ? "Embedding chunks" : "Chunking & indexing", sub: state.detail ?? "Splitting into page-tagged chunks" },
           ].map((s, i) => {
-            const state = i < stepIndex ? "done" : i === stepIndex ? "active" : "todo";
+            const mark = i < stepIndex ? "done" : i === stepIndex ? "active" : "todo";
             return (
               <li key={s.label} className="flex gap-3">
                 <span className="mt-0.5 grid size-6 shrink-0 place-items-center">
-                  {state === "done" ? (
+                  {mark === "done" ? (
                     <CheckCircle weight="fill" className="size-6 text-ok" />
-                  ) : state === "active" ? (
+                  ) : mark === "active" ? (
                     <Spinner className="text-accent" />
                   ) : (
                     <span className="size-4 rounded-full border-2 border-line-2" />
                   )}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className={cn("text-sm font-semibold", state === "todo" && "text-ink-3")}>{s.label}</p>
-                  {state === "active" && <p className="text-xs text-ink-2">{s.sub}</p>}
-                  {state === "active" && i === 0 && (
+                  <p className={cn("text-sm font-semibold", mark === "todo" && "text-ink-3")}>{s.label}</p>
+                  {mark === "active" && <p className="text-xs text-ink-2">{s.sub}</p>}
+                  {mark === "active" && i === 0 && (
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-paper-2">
-                      <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${uploadPct}%` }} />
+                      <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${state.percent}%` }} />
                     </div>
                   )}
                 </div>
@@ -226,16 +203,16 @@ export function UploadPanel({
         </ol>
       )}
 
-      {error && (
+      {state.step === "empty" && state.error && (
         <Notice tone="bad" title="That upload didn't work" className="mt-4">
-          {error}
+          {state.error}
         </Notice>
       )}
-      {phase === "done" && result && (
+      {state.step === "done" && (
         <Notice tone="ok" title="Ready to use" className="mt-4" role="status">
-          {result.title} — {result.pageCount} pages, {result.chunkCount} chunks
-          {result.chapters?.length ? `, ${result.chapters.length} chapters detected` : ""}.
-          {result.warnings?.map((w) => (
+          {state.document.title} — {state.document.pageCount} pages, {state.document.chunkCount} chunks
+          {state.document.chapters?.length ? `, ${state.document.chapters.length} chapters detected` : ""}.
+          {state.document.warnings?.map((w) => (
             <span key={w} className="mt-1 block">
               {w}
             </span>

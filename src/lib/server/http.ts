@@ -1,5 +1,7 @@
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 import type { ZodError } from "zod";
+import { reportError } from "./report";
 
 export class HttpError extends Error {
   constructor(
@@ -28,8 +30,9 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
     try {
       return await fn(...args);
     } catch (err) {
+      unstable_rethrow(err); // e.g. the signal that a route is dynamic, raised during the build
       if (err instanceof HttpError) return jsonError(err.status, err.message, err.details);
-      console.error("[api] unhandled error", err);
+      await reportError(err, "api");
       return jsonError(500, "Something went wrong on the server. Please try again.");
     }
   };
@@ -43,21 +46,27 @@ export type Emit = (event: Record<string, unknown>) => void;
  */
 export function ndjson(run: (emit: Emit) => Promise<Record<string, unknown>>): Response {
   const encoder = new TextEncoder();
+  let cancelled = false; // the work still finishes and is saved; there's just nobody to tell
   const stream = new ReadableStream({
     async start(controller) {
-      const emit: Emit = (event) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      const emit: Emit = (event) => {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
       try {
         const result = await run(emit);
         emit({ stage: "done", ...result });
       } catch (err) {
         if (err instanceof HttpError) emit({ stage: "error", message: err.message, ...err.details });
         else {
-          console.error("[api] stream error", err);
+          await reportError(err, "api stream");
           emit({ stage: "error", message: "Something went wrong on the server. Please try again." });
         }
       } finally {
-        controller.close();
+        if (!cancelled) controller.close();
       }
+    },
+    cancel() {
+      cancelled = true;
     },
   });
   return new Response(stream, {
@@ -77,17 +86,22 @@ export async function readJson(req: Request): Promise<unknown> {
 
 const windows = new Map<string, { start: number; count: number }>();
 
-/** Best-effort, per-instance fixed-window limiter (serverless instances do not share it). */
-export function rateLimit(req: Request, bucket: string, limit: number, windowMs = 60_000) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
-  const key = `${bucket}:${ip}`;
+/** Counts requests per key in this server instance only: cheap and enough to stop a flood. Shared limits live in usage.ts. */
+export function limitInMemory(key: string, limit: number, windowMs = 60_000) {
   const now = Date.now();
+  if (windows.size > 5000) for (const [k, v] of windows) if (now - v.start > windowMs) windows.delete(k);
   const w = windows.get(key);
   if (!w || now - w.start > windowMs) {
     windows.set(key, { start: now, count: 1 });
     return;
   }
   if (++w.count > limit) throw new HttpError(429, "Too many requests in a short time. Please wait a minute and try again.");
+}
+
+/** For routes with no signed-in user yet: by network address. A shared address (a school) shares the allowance. */
+export function rateLimit(req: Request, bucket: string, limit: number, windowMs = 60_000) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
+  limitInMemory(`${bucket}:${ip}`, limit, windowMs);
 }
 
 /* ------------------------------------------------------------------- limits */

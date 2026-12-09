@@ -1,3 +1,5 @@
+import { assertCanSeeDocument } from "@/lib/server/access";
+import { requireTeacher, requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
 import { HttpError, handle } from "@/lib/server/http";
 import { getOrImportDocument } from "@/lib/server/library";
@@ -12,7 +14,9 @@ const LIBRARY_PAGE_CHARS = 60_000; // a library chapter is one "page"; students 
  * `?page=N` returns that page's extracted text (capped) for checking citations.
  */
 export const GET = handle(async (req: NextRequest, ctx: RouteContext<"/api/documents/[id]">) => {
+  const user = await requireUser(req);
   const { id } = await ctx.params;
+  await assertCanSeeDocument(user, id);
   const doc = await getOrImportDocument(id);
   if (!doc) throw new HttpError(404, "Document not found. It may have been deleted, or temporary storage was cleared.");
   if (doc.status !== "ready") return Response.json({ document: doc, pages: [], chunks: { count: 0, sample: [] } });
@@ -47,11 +51,12 @@ export const GET = handle(async (req: NextRequest, ctx: RouteContext<"/api/docum
 });
 
 /** DELETE /api/documents/:id — removes the document, its pages and its chunks. */
-export const DELETE = handle(async (_req: NextRequest, ctx: RouteContext<"/api/documents/[id]">) => {
+export const DELETE = handle(async (req: NextRequest, ctx: RouteContext<"/api/documents/[id]">) => {
+  const user = await requireTeacher(req);
   const { id } = await ctx.params;
   const doc = await getDocument(id);
-  if (!doc) throw new HttpError(404, "Document not found.");
-  if (doc.isDemo) throw new HttpError(400, "The demo reader is built in and can't be deleted.");
+  if (doc?.isDemo) throw new HttpError(400, "The demo reader is built in and can't be deleted.");
+  if (!doc || doc.ownerId !== user.uid) throw new HttpError(404, "Document not found.");
   await deleteDocument(doc);
   return Response.json({ deleted: id });
 });

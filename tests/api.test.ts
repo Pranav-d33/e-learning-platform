@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import { getAiConfig, publicAiStatus } from "@/lib/ai/config";
+import { setIdentify } from "@/lib/server/auth";
 import * as documents from "@/app/api/documents/route";
 import * as documentById from "@/app/api/documents/[id]/route";
 import * as generate from "@/app/api/quizzes/generate/route";
@@ -53,7 +54,11 @@ async function makeQuiz(over: Record<string, unknown> = {}): Promise<Quiz> {
   return (await res.json()).quiz;
 }
 
-beforeEach(() => setKV(new MemoryKV()));
+beforeEach(() => {
+  setKV(new MemoryKV());
+  vi.stubEnv("TEACHER_EMAILS", "teacher@school.test");
+  setIdentify(async () => ({ uid: "t1", email: "teacher@school.test", emailVerified: true }));
+});
 
 describe("mode detection", () => {
   it("runs in labelled demo mode with no API key", () => {
@@ -104,7 +109,7 @@ describe("document upload", () => {
     const page = await (await documentById.GET(new NextRequest(`http://test/api/documents/${doc.id}?page=4`), params({ id: doc.id }))).json();
     expect(page.page.page).toBe(4);
 
-    const list = await (await documents.GET()).json();
+    const list = await (await documents.GET(new NextRequest("http://test/x"))).json();
     expect(list.documents.map((d: { id: string }) => d.id)).toEqual(["demo-reader", doc.id]);
 
     expect((await documentById.DELETE(new NextRequest("http://test/x"), params({ id: doc.id }))).status).toBe(200);
@@ -116,7 +121,7 @@ describe("document upload", () => {
     const events = await readStream(await documents.POST(upload(new Blob([pdf]), "scan.pdf")));
     expect(events.at(-1)).toMatchObject({ stage: "error", code: "scanned" });
     expect(events.at(-1).message).toMatch(/looks scanned/);
-    const list = await (await documents.GET()).json();
+    const list = await (await documents.GET(new NextRequest("http://test/x"))).json();
     expect(list.documents[1]).toMatchObject({ status: "failed" });
   });
 

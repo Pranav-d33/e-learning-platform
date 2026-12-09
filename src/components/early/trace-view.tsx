@@ -81,7 +81,6 @@ export function TraceView({
   const [ink, setInk] = useState(0);
   const [guide, setGuide] = useState(true);
   const [demo, setDemo] = useState(0);
-  const [highlight, setHighlight] = useState<string | null>(null);
   const [result, setResult] = useState<{ score: TraceScore; tone: FeedbackTone; text: string } | null>(null);
   const [celebrate, setCelebrate] = useState(0);
   const [lower, setLower] = useState(false);
@@ -119,7 +118,6 @@ export function TraceView({
     const fb = traceFeedback(lang, score);
     setResult({ score, tone: fb.tone, text: fb.spoken.text });
     speaker.play([{ clip: fb.spoken.audio, text: fb.spoken.text, lang }], { key: "feedback" });
-    setHighlight(strokeBased && score.verdict === "partial" && score.weakest ? score.weakest.id : null);
     if (score.verdict === "empty") return;
     recordAttempt(lang, lesson.slug, lesson.character, Math.round(score.coverage * 100) / 100, score.verdict === "great");
     if (score.verdict === "great") {
@@ -131,11 +129,11 @@ export function TraceView({
   function clear() {
     board.current?.clear();
     setResult(null);
-    setHighlight(null);
   }
 
   const stars = !result || result.score.verdict === "empty" ? 0 : result.score.verdict === "great" ? 3 : result.score.verdict === "partial" ? (result.score.coverage >= 0.55 ? 2 : 1) : 1;
   const done = result?.score.verdict === "great";
+  const highlight = strokeBased && result?.score.verdict === "partial" ? (result.score.weakest?.id ?? null) : null;
 
   return (
     <div className="space-y-6">

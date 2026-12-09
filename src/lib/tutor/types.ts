@@ -1,7 +1,8 @@
 export type QuestionType = "mcq" | "fill_blank" | "short_answer" | "comprehension";
 export type Difficulty = "easy" | "medium" | "challenging";
 export type GroundingStatus = "verified" | "needs_review" | "teacher_edited";
-export type DocumentStatus = "uploading" | "extracting" | "indexing" | "ready" | "failed";
+/** Stored documents are only ever "ready" or "failed"; "extracting" exists while ingest is running. */
+export type DocumentStatus = "extracting" | "ready" | "failed";
 export type QuestionOrigin = "llm" | "demo_bank" | "demo_rule";
 
 export const QUESTION_TYPES: QuestionType[] = ["mcq", "fill_blank", "short_answer", "comprehension"];
@@ -39,6 +40,8 @@ export interface SourceDocument {
   /** Pages whose text layer was empty or near-empty (likely scanned images). */
   lowTextPages: number[];
   isDemo: boolean;
+  /** Firebase uid of the uploader. Absent on the demo reader and library chapters, which are shared. */
+  ownerId?: string;
   embedding: { model: string; dims: number } | null;
   parts: { pages: number; chunks: number };
 }
@@ -128,6 +131,7 @@ export interface QuizConfig {
 
 export interface Quiz {
   id: string;
+  ownerId?: string;
   title: string;
   documentIds: string[];
   grade: number;
@@ -170,9 +174,13 @@ export interface AnswerEvaluation {
 
 export interface Attempt {
   id: string;
+  /** Who is taking it. */
+  ownerId?: string;
   quizId: string;
   startedAt: string;
   submittedAt: string | null;
+  /** The questions as they were when the attempt started, so later teacher edits can't change a student's quiz or result. Absent on attempts saved before this existed. */
+  questions?: Question[];
   /** Display order of option ids per MCQ, independent of stored answer keys. */
   optionOrder: Record<string, string[]>;
   answers: Record<string, AnswerInput>;

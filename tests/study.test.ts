@@ -4,6 +4,7 @@ import * as ask from "@/app/api/documents/[id]/ask/route";
 import * as study from "@/app/api/documents/[id]/study/route";
 import * as library from "@/app/api/library/route";
 import catalogue from "@/lib/library/catalogue.json";
+import { setIdentify } from "@/lib/server/auth";
 import { MemoryKV, setKV } from "@/lib/store/kv";
 import { basicCards, basicSummary, basicTerms } from "@/lib/tutor/basic-study";
 import { cleanChapterText } from "@/lib/tutor/text";
@@ -34,6 +35,18 @@ describe("rule-based study material", () => {
     expect(basicCards(MR).length).toBeGreaterThan(0);
   });
 
+  it("repairs characters that were lost when the library was loaded (U+FFFD)", () => {
+    // Shapes taken from real chapters: apostrophes, quotes, dashes and non-breaking spaces all became U+FFFD.
+    const broken =
+      "Why doesn\uFFFDt he go? It\uFFFDs the boy\uFFFDs. The word means \uFFFDknowledge\uFFFD. Say whether \uFFFD and how \uFFFD you did. " +
+      "The\uFFFDThief's\uFFFDStory by A\uFFFDyoung\uFFFDdog. Pages 10\uFFFD12. His ball went \uFFFD\uFFFD";
+    const fixed =
+      'Why doesn’t he go? It’s the boy’s. The word means "knowledge". Say whether — and how — you did. ' +
+      'The Thief\'s Story by A young dog. Pages 10–12. His ball went "';
+    expect(cleanChapterText(broken)).toBe(fixed);
+    expect(cleanChapterText(fixed)).toBe(fixed);
+  });
+
   it("strips PDF markdown debris and is idempotent", () => {
     const dirty = "**Bold** word<br>next <!-- Start of picture text --> kept -- End of picture text --> done";
     const once = cleanChapterText(dirty);
@@ -52,6 +65,7 @@ const ctx = { params: Promise.resolve({ id: docId }) } as never;
 describe("chapter study API (no model key → basic mode)", () => {
   beforeEach(() => {
     setKV(new MemoryKV());
+    setIdentify(async () => ({ uid: "s1", email: "kid@home.test", emailVerified: true }));
     vi.stubEnv("PINECONE_API_KEY", "k");
     vi.stubEnv("PINECONE_INDEX_HOST", "https://idx.test");
     vi.stubGlobal("fetch", async (url: string) => {

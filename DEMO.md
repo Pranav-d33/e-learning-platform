@@ -19,7 +19,7 @@ cp .env.example .env.local   # then fill in the values below
 | `LLM_REASONING_EFFORT=low` | **much faster Gemini replies** (a 6-question quiz drops from ≈45 s to ≈7 s) |
 | `GROUNDING_JUDGE=false` | skips the optional second AI check (quotes are still verified against the chapter text) |
 | `EMBEDDING_PROVIDER=none` | stops the app embedding passages it will never search |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **required on Vercel** so quizzes survive between requests |
+| `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT`, `TEACHER_EMAILS` | **required**: sign-in and storage (README → Accounts and database) |
 
 ## Run it
 
