@@ -86,10 +86,8 @@ export async function readJson(req: Request): Promise<unknown> {
 
 const windows = new Map<string, { start: number; count: number }>();
 
-/** Best-effort, per-instance fixed-window limiter (serverless instances do not share it). */
-export function rateLimit(req: Request, bucket: string, limit: number, windowMs = 60_000) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
-  const key = `${bucket}:${ip}`;
+/** Counts requests per key in this server instance only: cheap and enough to stop a flood. Shared limits live in usage.ts. */
+export function limitInMemory(key: string, limit: number, windowMs = 60_000) {
   const now = Date.now();
   if (windows.size > 5000) for (const [k, v] of windows) if (now - v.start > windowMs) windows.delete(k);
   const w = windows.get(key);
@@ -98,6 +96,12 @@ export function rateLimit(req: Request, bucket: string, limit: number, windowMs 
     return;
   }
   if (++w.count > limit) throw new HttpError(429, "Too many requests in a short time. Please wait a minute and try again.");
+}
+
+/** For routes with no signed-in user yet: by network address. A shared address (a school) shares the allowance. */
+export function rateLimit(req: Request, bucket: string, limit: number, windowMs = 60_000) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
+  limitInMemory(`${bucket}:${ip}`, limit, windowMs);
 }
 
 /* ------------------------------------------------------------------- limits */

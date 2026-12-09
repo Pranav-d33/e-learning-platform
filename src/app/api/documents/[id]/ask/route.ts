@@ -1,9 +1,10 @@
+import { limitUser } from "@/lib/server/usage";
 import { takeAiCredit } from "@/lib/server/usage";
 import { assertCanSeeDocument } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
-import { HttpError, handle, rateLimit, readJson } from "@/lib/server/http";
+import { HttpError, handle, readJson } from "@/lib/server/http";
 import { askChapter } from "@/lib/server/study";
 
 export const maxDuration = 60;
@@ -11,8 +12,8 @@ const Body = z.object({ question: z.string().trim().min(2).max(400), lang: z.enu
 
 /** POST /api/documents/:id/ask — { question } → answer grounded in that chapter's passages only. */
 export const POST = handle(async (req: NextRequest, ctx: RouteContext<"/api/documents/[id]/ask">) => {
-  rateLimit(req, "ask", 30);
   const user = await requireUser(req);
+  await limitUser(user, "ask", 30);
   const { id } = await ctx.params;
   await assertCanSeeDocument(user, id);
   const body = Body.safeParse(await readJson(req));

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getFirestore } from "firebase-admin/firestore";
+import { adminApp } from "@/lib/server/firebase";
 import { FirestoreKV } from "@/lib/store/firestore-kv";
 
 // Runs only inside the emulator (`npm run test:e2e`).
@@ -15,6 +17,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("Firestore storage", () =>
     expect(await kv.get(`${run}:a/1`)).toEqual({ n: 1 });
     await kv.del([`${run}:a/1`]);
     expect(await kv.get(`${run}:a/1`)).toBeNull();
+  });
+
+  it("marks counters to expire", async () => {
+    const kv = new FirestoreKV();
+    await kv.increment(`${run}:ttl`, 300);
+    const stored = await getFirestore(adminApp()).collection("counters").doc(encodeURIComponent(`${run}:ttl`)).get();
+    expect(stored.get("expireAt").toMillis()).toBeGreaterThan(Date.now() + 200_000);
   });
 
   it("counts concurrent additions and holds a lock exclusively", async () => {

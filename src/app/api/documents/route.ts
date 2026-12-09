@@ -1,7 +1,8 @@
+import { limitUser } from "@/lib/server/usage";
 import { takeAiCredit } from "@/lib/server/usage";
 import { requireTeacher, requireUser } from "@/lib/server/auth";
 import { z } from "zod";
-import { HttpError, handle, jsonError, ndjson, rateLimit, uploadLimits } from "@/lib/server/http";
+import { HttpError, handle, jsonError, ndjson, uploadLimits } from "@/lib/server/http";
 import { ingestPdf, validateUpload } from "@/lib/server/ingest";
 import { listDocumentsFor } from "@/lib/store/repo";
 
@@ -22,8 +23,8 @@ const Meta = z.object({
 
 /** POST /api/documents — multipart upload; streams NDJSON progress (extracting → indexing → done). */
 export const POST = handle(async (req: Request) => {
-  rateLimit(req, "upload", 10);
   const user = await requireTeacher(req);
+  await limitUser(user, "upload", 10);
   const { maxMb } = uploadLimits();
   const declared = Number(req.headers.get("content-length") ?? 0);
   if (declared > maxMb * 1024 * 1024 + 64 * 1024)

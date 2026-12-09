@@ -49,6 +49,8 @@ The tutor needs a Firebase project (the early-learning pages don't).
 3. Project settings → Service accounts → generate a key; put the JSON on one line in `FIREBASE_SERVICE_ACCOUNT`.
 4. List teacher emails in `TEACHER_EMAILS`. Teachers must verify their email; everyone else is a student.
 5. Add your site's domain under Authentication → Settings → Authorized domains, and deploy `firestore.rules`.
+6. Let Firestore delete expired usage counters, so they don't pile up (needs the Blaze plan, i.e. billing enabled):
+   `gcloud firestore fields ttls update expireAt --collection-group=counters --enable-ttl --project <your-project>`
 
 Teachers upload sources, build quizzes and share them with **Copy student link**. Only a quiz's owner sees its answer key.
 
@@ -184,7 +186,7 @@ scripts/                    asset generators
 `POST /api/quizzes/:id/attempts` · `GET /api/attempts/:id` · `POST /api/attempts/:id/submit` ·
 `GET /api/attempts/:id/results` · `GET /api/early/lessons?language=en|hi` · `GET /api/early/lessons/:language/:character` ·
 `GET /api/status`. All inputs are validated with Zod; errors are `{ error: { message } }` without stack traces.
-Uploads, generation and submissions are rate-limited per IP (best effort, per instance).
+Expensive actions are limited per signed-in user per minute (counted in Firestore, so every instance agrees), every signed-in route has a generous per-user flood limit, and sign-in is limited per IP address.
 
 ---
 

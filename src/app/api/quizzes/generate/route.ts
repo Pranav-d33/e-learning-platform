@@ -1,8 +1,9 @@
+import { limitUser } from "@/lib/server/usage";
 import { takeAiCredit } from "@/lib/server/usage";
 import { assertCanSeeDocument } from "@/lib/server/access";
 import { requireUser } from "@/lib/server/auth";
 import { z } from "zod";
-import { HttpError, handle, ndjson, rateLimit, readJson, zodMessage } from "@/lib/server/http";
+import { HttpError, handle, ndjson, readJson, zodMessage } from "@/lib/server/http";
 import { generateQuiz } from "@/lib/server/generate";
 import { QuizConfigSchema } from "@/lib/tutor/schemas";
 
@@ -15,8 +16,8 @@ export const maxDuration = 120;
  * checks questions. Streams NDJSON: retrieving → generating → validating → done.
  */
 export const POST = handle(async (req: Request) => {
-  rateLimit(req, "generate", 12);
   const user = await requireUser(req);
+  await limitUser(user, "generate", 12);
   const parsed = Body.safeParse(await readJson(req));
   if (!parsed.success) throw new HttpError(400, zodMessage(parsed.error));
   return ndjson(async (emit) => {

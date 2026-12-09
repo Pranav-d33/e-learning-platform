@@ -27,11 +27,12 @@ export class FirestoreKV implements KV {
     return found.docs.map((d) => d.get("k") as string);
   }
   // shortcut: the shared daily total is one document, good for about one write a second; shard it if traffic outgrows that
-  async increment(key: string) {
+  async increment(key: string, expireAfterSeconds?: number) {
     const ref = this.ref(key, "counters");
     return this.db.runTransaction(async (tx) => {
       const next = (((await tx.get(ref)).get("n") as number | undefined) ?? 0) + 1;
-      tx.set(ref, { n: next });
+      // Firestore deletes the document after `expireAt` once a TTL policy is on (README, "Accounts and database")
+      tx.set(ref, { n: next, ...(expireAfterSeconds && { expireAt: new Date(Date.now() + expireAfterSeconds * 1000) }) });
       return next;
     });
   }

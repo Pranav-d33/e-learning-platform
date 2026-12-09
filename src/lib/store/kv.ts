@@ -15,7 +15,7 @@ export interface KV {
   acquire(key: string, ttlSeconds: number): Promise<boolean>;
   release(key: string): Promise<void>;
   /** Adds one to a counter and returns the new value, without losing concurrent additions. */
-  increment(key: string): Promise<number>;
+  increment(key: string, expireAfterSeconds?: number): Promise<number>;
 }
 
 export class MemoryKV implements KV {

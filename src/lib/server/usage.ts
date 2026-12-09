@@ -1,6 +1,9 @@
 import "server-only";
 import { getKV } from "@/lib/store/kv";
 import type { User } from "./auth";
+import { HttpError } from "./http";
+
+const DAY = 2 * 86_400; // counters are cleared by Firestore once they are this old
 
 export const LIMIT_MESSAGE = "You've used today's AI allowance. It resets tomorrow.";
 
@@ -19,6 +22,13 @@ const limit = (name: string, fallback: number) => {
 export async function takeAiCredit(user: Pick<User, "uid" | "role">): Promise<boolean> {
   const day = new Date().toISOString().slice(0, 10);
   const own = user.role === "teacher" ? limit("AI_DAILY_LIMIT_TEACHER", 200) : limit("AI_DAILY_LIMIT_STUDENT", 30);
-  if ((await getKV().increment(`usage:${day}:${user.uid}`)) > own) return false;
-  return (await getKV().increment(`usage:${day}:all`)) <= limit("AI_DAILY_LIMIT_TOTAL", 1000);
+  if ((await getKV().increment(`usage:${day}:${user.uid}`, DAY)) > own) return false;
+  return (await getKV().increment(`usage:${day}:all`, DAY)) <= limit("AI_DAILY_LIMIT_TOTAL", 1000);
+}
+
+/** At most `limit` of this kind of request per user per minute, counted in storage so every server instance agrees. */
+export async function limitUser(user: Pick<User, "uid">, bucket: string, limit: number): Promise<void> {
+  const minute = Math.floor(Date.now() / 60_000);
+  if ((await getKV().increment(`rate:${bucket}:${user.uid}:${minute}`, 300)) > limit)
+    throw new HttpError(429, "Too many requests in a short time. Please wait a minute and try again.");
 }

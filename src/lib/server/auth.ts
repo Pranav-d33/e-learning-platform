@@ -1,7 +1,7 @@
 import "server-only";
 import { getAuth } from "firebase-admin/auth";
 import { adminApp, firebaseProjectId } from "./firebase";
-import { HttpError } from "./http";
+import { HttpError, limitInMemory } from "./http";
 
 export const SESSION_COOKIE = "__session";
 
@@ -63,6 +63,7 @@ export async function currentUser(req: Request): Promise<User | null> {
 export async function requireUser(req: Request): Promise<User> {
   const user = await currentUser(req);
   if (!user) throw new HttpError(401, "Please sign in to continue.");
+  limitInMemory(`user:${user.uid}`, 120); // generous: a page makes a handful of requests
   return user;
 }
 
